@@ -1,10 +1,10 @@
 # Supabase and Vercel setup
 
-The Google-login path is for one creator at the standard Vercel dashboard address. Older account-free previews use a persistent workspace behind Vercel protection. These are separate access modes; deploying this source does not configure Google or Supabase Auth automatically.
+The production dashboard shares one library across verified Mastra Google accounts. Older account-free previews use a separate workspace behind Vercel protection. Deploying the source does not configure authentication.
 
 ## Google login
 
-Use a dedicated Google Cloud OAuth web client for QR Studio. Follow [Supabase's Google provider setup](https://supabase.com/docs/guides/auth/social-sign-in/auth-google) and keep the Books OAuth client unchanged. Use the Mastra organization's Internal audience where available and only basic identity scopes (`openid`, email and profile); the application's exact email check is what limits dashboard access to `ashwin@mastra.ai`.
+Use a dedicated Google Cloud OAuth web client for QR Studio. Follow [Supabase's Google provider setup](https://supabase.com/docs/guides/auth/social-sign-in/auth-google) and keep the Books OAuth client unchanged. Set the audience to **Internal** in the Mastra organization and use only basic identity scopes (`openid`, email and profile). Studio and database policies require a confirmed address on the exact `mastra.ai` domain and a matching verified Google identity.
 
 | Setting | Value |
 | --- | --- |
@@ -15,27 +15,29 @@ Use a dedicated Google Cloud OAuth web client for QR Studio. Follow [Supabase's 
 
 Enable the Google provider with its client ID and client secret in Supabase Auth. Keep the secret in that provider configuration, never source, screenshots, URLs or browser environment variables. Do not use wildcard callback URLs, enable unrelated scopes, or configure email delivery for this Google-only flow.
 
-After Ashwin's first verified Google sign-in creates the intended Auth user, turn off **Allow new users to sign up** and disable the **Email** provider in Supabase, leaving Google enabled. Confirm the saved settings and that the existing account can sign in again while new-user signup is denied. [Supabase's signup setting](https://supabase.com/docs/guides/auth/general-configuration) allows existing users to continue signing in; close signup only after the intended user exists. Keep the application's exact-email check as an independent restriction.
+Use Google as the only sign-in provider. Disable Email, anonymous sign-in and manual account linking. After the [shared library rollout checks](../docs/MAINTENANCE.md#google-login-rollout), enable [Allow new users to sign up](https://supabase.com/docs/guides/auth/general-configuration) in Supabase Auth. First-time Google sign-in needs this setting even though Studio’s own password and signup endpoints stay disabled.
 
-Configure Studio's production environment:
+### Studio production environment
 
 | Variable | Purpose |
 | --- | --- |
 | `NEXT_PUBLIC_SUPABASE_URL` | QR Studio's Supabase project URL |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Client-safe publishable key; never a service-role key |
 | `QR_GOOGLE_LOGIN=1` | Enables the Google-only path |
-| `QR_ADMIN_EMAILS=ashwin@mastra.ai` | Required exact-email allowlist, checked on every management request |
+| `QR_TEAM_OWNER_ID` | Server-only UUID matching the shared library owner and fixed public scanner owner |
 | `QR_STUDIO_ORIGIN=https://mastra-qr-studio.vercel.app` | Required fixed HTTPS root for OAuth and same-origin checks |
 | `NEXT_PUBLIC_QR_SCAN_ORIGIN=https://qr.mastrabooks.dev` | Existing build-time public scan origin |
 | `QR_PUBLIC_SCAN_ORIGIN=https://qr.mastrabooks.dev` | Matching server confirmation of public-link mode |
 
-Keep production limited to the seven variables above. Omit `QR_PRIVATE_PREVIEW`, `QR_LOCAL_PREVIEW`, `QR_WORKSPACE_GATEWAY_KEY`, `QR_SCAN_GATEWAY_KEY`, `SUPABASE_SECRET_KEY`, `SUPABASE_SERVICE_ROLE_KEY` and all Books preview credentials. The Studio's legacy `/q/<slug>` handler is not guarded by app login; absent scan/database credentials make it fail closed, while public scanning stays on the separate scanner. Verify that boundary after deployment. Older Vercel-protected previews can retain their private scan key for isolated checks. Google mode rejects private/local flags or missing/invalid auth configuration. It validates a confirmed Supabase email and server-established Google identity; editable profile metadata cannot grant access. Password/signup endpoints are disabled. Keep the existing owner RLS policies.
+`QR_ADMIN_EMAILS` is the legacy exact-email allowlist. It applies only when `QR_TEAM_OWNER_ID` is absent. A blank or malformed owner UUID blocks sign-in. It cannot grant additional team access. Keep the database and Studio in the same mode when [rolling back](../docs/MAINTENANCE.md#failure-and-rollback).
 
-Follow [the ordered rollout](../docs/MAINTENANCE.md#google-login-rollout): verify the real Google session while Studio is still Vercel-protected, transfer the existing workspace without changing code identities, restrict the public gateway to the owner, revoke the old management bearer, then verify the standard alias under app authentication. Generated URLs and previews remain Vercel-protected. Record actual deployment evidence separately from these setup instructions.
+Omit `QR_PRIVATE_PREVIEW`, `QR_LOCAL_PREVIEW`, `QR_WORKSPACE_GATEWAY_KEY`, `QR_SCAN_GATEWAY_KEY`, `SUPABASE_SECRET_KEY`, `SUPABASE_SERVICE_ROLE_KEY` and all Books preview credentials. The Studio's legacy `/q/<slug>` handler is not guarded by app login; absent scan/database credentials make it fail closed, while public scanning stays on the separate scanner. Verify that boundary after deployment. Older Vercel-protected previews can retain their private scan key for isolated checks. Google mode rejects private/local flags or missing/invalid auth configuration. User-editable profile data cannot grant access.
+
+Follow the [rollout order](../docs/MAINTENANCE.md#google-login-rollout) and verify the database owner, Studio configuration and scanner all agree. Each member uses their own session. Keep generated URLs and previews Vercel-protected.
 
 ## Private workspace
 
-1. Apply the versioned migrations in `migrations/` to the intended Supabase project. They create isolated `qr_studio_*` tables, preserve account-owner RLS, and add private workspace ownership. Each code must have exactly one `owner_id` or `private_workspace_id`. Run `tests/rls.sql` and `tests/private-workspace-rls.sql` afterward; anonymous and ordinary authenticated Data API clients must not access private-workspace rows.
+1. Apply the versioned migrations in `migrations/` to the intended Supabase project. They create isolated `qr_studio_*` tables, enforce library access with RLS and support private workspace ownership. Each code must have exactly one `owner_id` or `private_workspace_id`. Run `tests/rls.sql` and `tests/private-workspace-rls.sql` afterward; anonymous and ordinary authenticated Data API clients must not access private-workspace rows.
 2. Provision one workspace and retain its generated ID across deployments. Bind that ID to the workspace gateway's deployed configuration. Do not create a hidden Auth user or a new workspace on each browser visit.
 3. Configure these Vercel preview environment variables:
 
@@ -108,7 +110,7 @@ For the first installation, generate an independent bearer. Keep that bearer for
 
 Never install `QR_WORKSPACE_GATEWAY_KEY`, the private scan key, full-project database keys, Books secrets, or protection bypasses in the scanner. The gateway cannot list/edit codes or read reports, and the scanner does not expose gateway attribution metadata to visitors. Confirm out-of-scope workspace/owner lookup denial, bearer isolation, and ordinary Data API denial before releasing the public hostname. This adds no browser grants or schema changes.
 
-Public scanning forwards to existing destinations without Books attribution signing or preview-origin rewriting. Google-login Studio uses its verified owner's session and RLS for management and analytics; older account-free previews used the fixed workspace gateway. Retire that old management credential after transfer.
+Public scanning forwards to existing destinations without Books attribution signing or preview-origin rewriting. Studio uses each member’s verified session and library-scoped RLS for management and analytics; older account-free previews used the fixed workspace gateway. Retire that old management credential after transfer.
 
 ### Books preview gateway
 

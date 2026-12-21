@@ -1,12 +1,17 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { QRCodeRecord, ScanRecord } from "../types";
+import { codeKindOf } from "../code-kind";
 
 type LocalData = {codes:(QRCodeRecord & {ownerId:string})[]; scans:ScanRecord[]};
 const filename = path.join(process.cwd(),".data","qr-studio.json");
 let queue:Promise<unknown>=Promise.resolve();
 async function read():Promise<LocalData> {
-  try { return JSON.parse(await fs.readFile(filename,"utf8")); }
+  try {
+    const data = JSON.parse(await fs.readFile(filename,"utf8")) as LocalData;
+    data.codes = data.codes.map(code => ({ ...code, codeKind: codeKindOf(code), legacyPrintedUrl: code.legacyPrintedUrl ?? "" }));
+    return data;
+  }
   catch(error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return {codes:[],scans:[]}; throw error; }
 }
 export function localTransaction<T>(fn:(data:LocalData)=>T|Promise<T>, write=false):Promise<T> {

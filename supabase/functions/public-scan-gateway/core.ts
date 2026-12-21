@@ -17,6 +17,7 @@ export function handlePublicScanGateway(request: Request, config: {
   }
   return handleGateway(request, {
     keyHash: config.keyHash,
+    allowBooksAttribution: true,
     async findCode(slug) {
       let query = config.db.from("qr_studio_codes")
         .select("id,destination,status,expires_at,archived_at,utm,event,book,placement")
@@ -34,9 +35,9 @@ export function handlePublicScanGateway(request: Request, config: {
       if (error) throw new Error("Code lookup unavailable");
       return data;
     },
-    async insertScan(codeId, metadata, visit) {
+    async insertScan(codeId, metadata, visit, booksAttributionEligible = false) {
       const { error } = await config.db.from("qr_studio_scans")
-        .insert({ id: visit.id, scanned_at: visit.scannedAt, code_id: codeId, ...metadata });
+        .insert({ id: visit.id, scanned_at: visit.scannedAt, code_id: codeId, ...metadata, books_attribution_eligible: booksAttributionEligible });
       if (error) throw new Error("Scan storage unavailable");
     },
     onRecordingError() { console.error("Public QR scan could not be recorded"); },

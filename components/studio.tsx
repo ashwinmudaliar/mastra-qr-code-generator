@@ -9,16 +9,16 @@ import { Dialog, Field, Group, Icon, api, describedBy, formatDate, formatNumber,
 import { DEFAULT_DESIGN, DESIGN_PRESETS, getDesignWarnings, type QRDesign } from "@/lib/qr-design";
 import { exportQR, normalizeLogo, type ExportFormat } from "@/lib/qr-export";
 import { draftLink, trackingLink } from "@/lib/tracking-link";
-import type { QRCodeInput, QRCodeRecord, SessionInfo } from "@/lib/types";
+import type { CodeKind, QRCodeInput, QRCodeRecord, SessionInfo } from "@/lib/types";
+import { BOOK_LABELS, CODE_KINDS, codeKindOf, type CodeKindFilter } from "@/lib/code-kind";
 
 type View = "codes" | "editor" | "results";
-type FieldName = "destination" | "name";
+type FieldName = "destination" | "name" | "book" | "legacyPrintedUrl";
 type Toast = { message: string; action?: { label: string; run: () => void } };
 
-const BOOKS = ["Both books", "Principles of Building AI Agents", "Patterns for Building AI Agents"];
 const DOT_LABELS: Record<QRDesign["dots"], string> = { square: "Square", rounded: "Rounded", dots: "Dots", classy: "Classy" };
-const initialForm = (): QRCodeInput => ({ name: "", destination: "https://www.mastrabooks.dev", event: "", book: "Both books", placement: "", status: "active", expiresAt: null, design: { ...DEFAULT_DESIGN }, utm: { enabled: true, source: "event", medium: "qr", campaign: "", content: "" } });
-const editableInput = (code: QRCodeRecord): QRCodeInput => ({ name: code.name, destination: code.destination, event: code.event, book: code.book, placement: code.placement, status: code.status, expiresAt: code.expiresAt, design: { ...code.design }, utm: { ...code.utm } });
+const initialForm = (codeKind: CodeKind = "event"): QRCodeInput => ({ codeKind, legacyPrintedUrl: "", name: "", destination: "https://www.mastrabooks.dev", event: "", book: codeKind === "permanent_book_cover" ? "" : "Both books", placement: codeKind === "permanent_book_cover" ? "Back of book" : "", status: "active", expiresAt: null, design: { ...DEFAULT_DESIGN }, utm: { enabled: true, source: codeKind === "permanent_book_cover" ? "book" : "event", medium: "qr", campaign: "", content: "" } });
+const editableInput = (code: QRCodeRecord): QRCodeInput => ({ codeKind: codeKindOf(code), legacyPrintedUrl: code.legacyPrintedUrl ?? "", name: code.name, destination: code.destination, event: code.event, book: code.book, placement: code.placement, status: code.status, expiresAt: code.expiresAt, design: { ...code.design }, utm: { ...code.utm } });
 const isBooksHome = (value: string) => { try { const url = new URL(value); return ["mastrabooks.dev", "www.mastrabooks.dev"].includes(url.hostname) && url.pathname === "/"; } catch { return false; } };
 const campaignLabel = (value: string) => value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 160);
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -33,8 +33,8 @@ export default function Studio() {
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [sessionError, setSessionError] = useState("");
   const [view, setView] = useState<View>("codes");
-  const [form, setForm] = useState<QRCodeInput>(initialForm);
-  const [savedInput, setSavedInput] = useState<QRCodeInput>(initialForm);
+  const [form, setForm] = useState<QRCodeInput>(() => initialForm());
+  const [savedInput, setSavedInput] = useState<QRCodeInput>(() => initialForm());
   const [editing, setEditing] = useState<QRCodeRecord | null>(null);
   const [codes, setCodes] = useState<QRCodeRecord[]>([]);
   const [origin, setOrigin] = useState("");
@@ -47,7 +47,8 @@ export default function Studio() {
   const [toast, setToast] = useState<Toast | null>(null);
   const [search, setSearch] = useState("");
   const [codeFilter, setCodeFilter] = useState<CodeFilter>("current");
-  const [filters, setFilters] = useState<ResultsFilters>({ days: "30", event: "", codeId: "" });
+  const [kindFilter, setKindFilter] = useState<CodeKindFilter>("all");
+  const [filters, setFilters] = useState<ResultsFilters>({ days: "30", kind: "all", event: "", codeId: "" });
   const [historical, setHistorical] = useState<{ codeId: string; event: string }[]>([]);
   const [bulk, setBulk] = useState("");
   const [bulkResult, setBulkResult] = useState("");
@@ -100,7 +101,18 @@ export default function Studio() {
   function canDiscard() { return !busy && (!hasUnsavedChanges || window.confirm("Discard your unsaved QR code changes?")); }
   function change<K extends keyof QRCodeInput>(key: K, value: QRCodeInput[K]) {
     setForm(old => ({ ...old, [key]: value }));
-    if (key === "name" || key === "destination") setFieldErrors(old => ({ ...old, [key]: undefined }));
+    if (key === "name" || key === "destination" || key === "book" || key === "legacyPrintedUrl") setFieldErrors(old => ({ ...old, [key]: undefined }));
+    setSaveError("");
+  }
+  function changeCodeKind(codeKind: CodeKind) {
+    setForm(old => {
+      const permanent = codeKind === "permanent_book_cover";
+      return { ...old, codeKind,
+        placement: permanent && !old.placement ? "Back of book" : old.placement,
+        book: permanent && old.book === "Both books" && !editing ? "" : old.book,
+        utm: { ...old.utm, source: ["book", "event"].includes(old.utm.source) ? (permanent ? "book" : "event") : old.utm.source },
+      };
+    });
     setSaveError("");
   }
   function design<K extends keyof QRDesign>(key: K, value: QRDesign[K]) { setForm(old => ({ ...old, design: { ...old.design, [key]: value } })); setSaveError(""); }
@@ -116,11 +128,11 @@ export default function Studio() {
     if (next === "codes") void loadCodes();
     window.scrollTo({ top: 0 });
   }
-  function newCode() { if (!canDiscard()) return; const fresh = initialForm(); openEditor(fresh, fresh, null); }
+  function newCode() { if (!canDiscard()) return; const fresh = initialForm(kindFilter === "permanent_book_cover" ? kindFilter : "event"); openEditor(fresh, fresh, null); }
   function editCode(code: QRCodeRecord) { if (code.archivedAt || !canDiscard()) return; const input = editableInput(code); openEditor(input, input, code); }
   function duplicateCode(code: QRCodeRecord) {
     if (!canDiscard()) return;
-    openEditor({ ...editableInput(code), name: `${code.name} — copy`, status: "active", expiresAt: null }, initialForm(), null);
+    openEditor({ ...editableInput(code), legacyPrintedUrl: "", name: `${code.name} — copy`, status: "active", expiresAt: null }, initialForm(), null);
     setToast({ message: "Copy ready. Save it to create a new tracking link." });
   }
 
@@ -129,12 +141,17 @@ export default function Studio() {
     try { const url = new URL(form.destination); if (!["https:", "http:"].includes(url.protocol)) errors.destination = "Use an https:// or http:// address."; }
     catch { errors.destination = "Enter a complete address, starting with https://."; }
     if (!form.name.trim()) errors.name = "Add a name to save this code.";
+    if (form.codeKind === "permanent_book_cover" && (!form.book || form.book === "Both books")) errors.book = "Choose the title printed on this book cover.";
+    if (form.legacyPrintedUrl.trim()) {
+      try { if (new URL(form.legacyPrintedUrl).protocol !== "https:") throw new Error(); }
+      catch { errors.legacyPrintedUrl = "Enter a complete HTTPS address."; }
+    }
     return errors;
   }
   async function saveChanges() {
     const errors = validate();
     setFieldErrors(errors);
-    const first = (["destination", "name"] as const).find(key => errors[key]);
+    const first = (["destination", "name", "book", "legacyPrintedUrl"] as const).find(key => errors[key]);
     if (first) {
       setSheetOpen(false);
       requestAnimationFrame(() => {
@@ -147,7 +164,7 @@ export default function Studio() {
     if (warnings.length) { setSaveError(warnings[0]); if (isPhone) setSheetOpen(true); return; }
     setBusy(true); setSaveError("");
     try {
-      const result = await api<{ code: QRCodeRecord }>(editing ? `/api/codes/${editing.id}` : "/api/codes", { method: editing ? "PATCH" : "POST", body: JSON.stringify({ ...form, name: form.name.trim(), utm: { ...form.utm, campaign: form.utm.campaign || campaignLabel(form.event), content: form.utm.content || campaignLabel(form.placement) } }) });
+      const result = await api<{ code: QRCodeRecord }>(editing ? `/api/codes/${editing.id}` : "/api/codes", { method: editing ? "PATCH" : "POST", body: JSON.stringify({ ...form, name: form.name.trim(), utm: { ...form.utm, campaign: form.utm.campaign || campaignLabel(form.event || (form.codeKind === "permanent_book_cover" ? "all-events" : "")), content: form.utm.content || campaignLabel(form.codeKind === "permanent_book_cover" ? `${form.book} ${form.placement}` : form.placement) } }) });
       const input = editableInput(result.code);
       setEditing(result.code); setForm(input); setSavedInput(input); setCodes(old => [result.code, ...old.filter(code => code.id !== result.code.id)]);
       setToast({ message: "QR code saved." });
@@ -163,6 +180,10 @@ export default function Studio() {
     try { await exportQR(trackingLink(origin, code.slug), code.design, { format, size: Number(exportSize), name: code.name }); setToast({ message: `${format.toUpperCase()} downloaded.` }); }
     catch (e) { const message = e instanceof Error ? e.message : "Download failed."; if (view === "editor") setSaveError(message); else setError(message); }
     finally { setBusy(false); }
+  }
+  async function copyExistingPrintedLink() {
+    try { await navigator.clipboard.writeText(form.legacyPrintedUrl); setToast({ message: "Existing printed link copied." }); }
+    catch { setSaveError("Your browser blocked copying. Select the existing link to copy it."); }
   }
   async function copyLink(code: QRCodeRecord) {
     try { await navigator.clipboard.writeText(trackingLink(origin, code.slug)); setToast({ message: "Tracking link copied." }); }
@@ -203,7 +224,7 @@ export default function Studio() {
     } catch (e) { setError(e instanceof Error ? e.message : "Could not restore the code."); }
     finally { setBusy(false); }
   }
-  function viewResults(code: QRCodeRecord) { setFilters(old => ({ ...old, event: "", codeId: code.id })); navigate("results"); }
+  function viewResults(code: QRCodeRecord) { setFilters(old => ({ ...old, kind: codeKindOf(code), event: "", codeId: code.id })); navigate("results"); }
   async function signOut() {
     if (!canDiscard()) return;
     setBusy(true); setError("");
@@ -218,12 +239,13 @@ export default function Studio() {
     finally { setBusy(false); }
   }
   async function createBulk() {
+    if (form.codeKind !== "event") return;
     const rows = bulk.split("\n").filter(row => row.trim()).map(row => row.split("|").map(cell => cell.trim()));
     if (!rows.length || rows.length > 25 || rows.some(row => !row[0] || row.length > 3)) { setBulkResult("Add 1–25 rows in this format: name | event | placement."); return; }
     if (warnings.length) { setBulkResult(warnings[0]); return; }
     setBusy(true); setBulkResult(""); let succeeded = 0; const failed: string[] = [];
     for (const row of rows) {
-      try { await api("/api/codes", { method: "POST", body: JSON.stringify({ ...form, name: row[0], event: row[1] || form.event, placement: row[2] || form.placement, status: "active", utm: { ...form.utm, campaign: form.utm.campaign || campaignLabel(row[1] || form.event), content: form.utm.content || campaignLabel(row[2] || form.placement) } }) }); succeeded++; }
+      try { await api("/api/codes", { method: "POST", body: JSON.stringify({ ...form, legacyPrintedUrl: "", name: row[0], event: row[1] || form.event, placement: row[2] || form.placement, status: "active", utm: { ...form.utm, campaign: form.utm.campaign || campaignLabel(row[1] || form.event), content: form.utm.content || campaignLabel(row[2] || form.placement) } }) }); succeeded++; }
       catch { failed.push(row.join(" | ")); }
     }
     setBulk(failed.join("\n")); setBulkResult(`${succeeded} code${succeeded === 1 ? "" : "s"} created.${failed.length ? ` ${failed.length} could not be saved; those rows are still here to retry.` : " Each has its own tracking link."}`);
@@ -263,7 +285,7 @@ export default function Studio() {
     <main className={`main view-${view}`}>
       {error && !archiveTarget && <div className="page-alert" role="alert"><span>{error}</span><button type="button" className="icon-button" aria-label="Dismiss error" onClick={() => setError("")}><Icon name="close" /></button></div>}
 
-      {view === "codes" && <CodesList codes={codes} origin={origin} loading={loadingCodes} busy={busy} search={search} onSearch={setSearch} filter={codeFilter} onFilter={setCodeFilter} onNew={newCode} filterRef={codeFilterRef}
+      {view === "codes" && <CodesList codes={codes} origin={origin} loading={loadingCodes} busy={busy} search={search} onSearch={setSearch} filter={codeFilter} onFilter={setCodeFilter} kindFilter={kindFilter} onKindFilter={setKindFilter} onNew={newCode} filterRef={codeFilterRef}
         actions={{ edit: editCode, duplicate: duplicateCode, toggleStatus: code => void setStatus(code, code.status === "active" ? "paused" : "active"), archive: code => { setError(""); setArchiveTarget(code); }, restore: code => void restoreCode(code), results: viewResults, copy: code => void copyLink(code), download: code => void exportSaved(code), stickers: setStickerTarget }} />}
 
       {view === "results" && <Results codes={codes} filters={filters} onFilters={setFilters} historical={historical} onHistorical={setHistorical} />}
@@ -289,12 +311,17 @@ export default function Studio() {
                 <Field id="field-name" label="Name" error={fieldErrors.name}>
                   <input {...fieldProps("name")} value={form.name} maxLength={120} onChange={event => change("name", event.target.value)} placeholder="e.g. Booth table — main hall" />
                 </Field>
-                <div className="grid-3">
-                  <Field id="field-event" label="Event"><input id="field-event" value={form.event} maxLength={120} onChange={event => change("event", event.target.value)} placeholder="e.g. Northwind AI Summit 2027" /></Field>
-                  <Field id="field-placement" label="Placement"><input id="field-placement" value={form.placement} maxLength={120} onChange={event => change("placement", event.target.value)} placeholder="e.g. Booth table" /></Field>
-                  <Field id="field-book" label="Book label"><select id="field-book" value={form.book} onChange={event => change("book", event.target.value)}>{BOOKS.map(book => <option key={book}>{book}</option>)}</select></Field>
+                <div className="grid-2">
+                  <Field id="field-kind" label="Code type"><select id="field-kind" value={form.codeKind} onChange={event => changeCodeKind(event.target.value as CodeKind)}>{CODE_KINDS.map(kind => <option key={kind.value} value={kind.value}>{kind.label}</option>)}</select></Field>
+                  <Field id="field-event" label={form.codeKind === "permanent_book_cover" ? "Campaign label" : "Event"}><input id="field-event" value={form.event} maxLength={120} onChange={event => change("event", event.target.value)} placeholder={form.codeKind === "permanent_book_cover" ? "e.g. All events" : "e.g. Northwind AI Summit 2027"} /></Field>
+                  <Field id="field-placement" label="Placement"><input id="field-placement" value={form.placement} maxLength={120} onChange={event => change("placement", event.target.value)} placeholder={form.codeKind === "permanent_book_cover" ? "Back of book" : "e.g. Booth table"} /></Field>
+                  <Field id="field-book" label="Book label" error={fieldErrors.book}><select id="field-book" aria-invalid={!!fieldErrors.book} aria-describedby={fieldErrors.book ? "field-book-error" : undefined} value={form.book} onChange={event => change("book", event.target.value)}>{!BOOK_LABELS.includes(form.book) && <option value={form.book}>{form.book || "Choose a book"}</option>}{BOOK_LABELS.filter(book => form.codeKind !== "permanent_book_cover" || book !== "Both books" || form.book === "Both books").map(book => <option key={book}>{book}</option>)}</select></Field>
                 </div>
-                <p className="help">Optional. These labels group Results and don&rsquo;t change the Books form.</p>
+                {(form.codeKind === "permanent_book_cover" || form.legacyPrintedUrl) && <Field id="field-legacyPrintedUrl" label="Existing printed link" error={fieldErrors.legacyPrintedUrl} hint="Optional. Record a previously printed QR link for reference. New downloads encode the Studio tracking link.">
+                  <div className="row existing-link"><input id="field-legacyPrintedUrl" type="url" inputMode="url" autoComplete="url" value={form.legacyPrintedUrl} maxLength={4096} onChange={event => change("legacyPrintedUrl", event.target.value)} placeholder="https://" aria-invalid={!!fieldErrors.legacyPrintedUrl} aria-describedby={describedBy("field-legacyPrintedUrl", "Record the existing printed link", fieldErrors.legacyPrintedUrl)} />
+                  <button type="button" className="btn" disabled={!form.legacyPrintedUrl} onClick={() => void copyExistingPrintedLink()}>Copy</button></div>
+                </Field>}
+                <p className="help">These labels group Results. {form.codeKind === "permanent_book_cover" ? "Choose the printed book title." : "Book label and placement are optional."}</p>
               </section>
 
               <section className="form-section" aria-labelledby="look-heading">
@@ -379,14 +406,14 @@ export default function Studio() {
                       <input id="field-expiry" type="date" aria-describedby="field-expiry-hint" value={form.expiresAt?.slice(0, 10) || ""} onChange={event => change("expiresAt", event.target.value ? `${event.target.value}T23:59:59.999Z` : null)} /></Field>
                   </div>
                 </details>
-                <details className="disclosure">
+                {form.codeKind === "event" && <details className="disclosure">
                   <summary><span className="summary-title">Create several codes</span><span className="summary-text">Same destination and look, one per line</span><Icon name="chevron" size={18} /></summary>
                   <div className="disclosure-body">
                     <Field id="bulk-rows" label="One code per line" hint="name | event | placement · up to 25. Each gets its own tracking link.">
                       <textarea id="bulk-rows" rows={5} value={bulk} aria-describedby="bulk-rows-hint" onChange={event => setBulk(event.target.value)} placeholder={"SF booth | Northwind AI Summit 2027 | Booth\nNYC insert | NYC meetup | Book insert"} /></Field>
                     <div className="row"><button type="button" className="btn" onClick={() => void createBulk()}>{busy ? "Creating…" : "Create codes"}</button>{bulkResult && <p role="status" className="help">{bulkResult}</p>}</div>
                   </div>
-                </details>
+                </details>}
               </section>
             </fieldset>
           </form>

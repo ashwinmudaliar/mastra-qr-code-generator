@@ -6,6 +6,7 @@ import { useFulfillment } from "./results";
 import { Icon, Menu, destinationLabel, downloadCSV, formatDate, formatNumber, type MenuItem } from "./ui";
 import { trackingLink } from "@/lib/tracking-link";
 import type { QRCodeRecord } from "@/lib/types";
+import { CODE_KINDS, codeKindOf, matchesCodeKind, type CodeKindFilter } from "@/lib/code-kind";
 
 export type CodeFilter = "current" | "active" | "paused" | "expired" | "archived";
 export const isExpired = (code: QRCodeRecord) => !!code.expiresAt && new Date(code.expiresAt).getTime() < Date.now();
@@ -28,9 +29,10 @@ export type CodeActions = {
   stickers: (code: QRCodeRecord) => void;
 };
 
-export function CodesList({ codes, origin, loading, busy, search, onSearch, filter, onFilter, onNew, actions, filterRef }: {
+export function CodesList({ codes, origin, loading, busy, search, onSearch, filter, onFilter, kindFilter, onKindFilter, onNew, actions, filterRef }: {
   codes: QRCodeRecord[]; origin: string; loading: boolean; busy: boolean;
   search: string; onSearch: (value: string) => void; filter: CodeFilter; onFilter: (value: CodeFilter) => void;
+  kindFilter: CodeKindFilter; onKindFilter: (value: CodeKindFilter) => void;
   onNew: () => void; actions: CodeActions; filterRef: RefObject<HTMLSelectElement | null>;
 }) {
   const revision = codes.map(code => `${code.id}:${code.updatedAt}:${code.archivedAt ?? ""}`).join("|");
@@ -43,10 +45,14 @@ export function CodesList({ codes, origin, loading, busy, search, onSearch, filt
   const visible = codes.filter(code => {
     const status = statusOf(code).key;
     const matchesFilter = filter === "archived" ? status === "archived" : status !== "archived" && (filter === "current" || status === filter);
-    return matchesFilter && `${code.name} ${code.event} ${code.book} ${code.placement} ${code.destination}`.toLowerCase().includes(term);
+    return matchesFilter && matchesCodeKind(code, kindFilter) && `${code.name} ${code.event} ${code.book} ${code.placement} ${code.destination}`.toLowerCase().includes(term);
   });
-  const groups = new Map<string, QRCodeRecord[]>();
-  for (const code of visible) { const key = code.event || "No event"; groups.set(key, [...(groups.get(key) ?? []), code]); }
+  const sections = CODE_KINDS.map(kind => {
+    const items = visible.filter(code => codeKindOf(code) === kind.value);
+    const groups = new Map<string, QRCodeRecord[]>();
+    for (const code of items) { const key = kind.value === "permanent_book_cover" ? "" : code.event || "No event"; groups.set(key, [...(groups.get(key) ?? []), code]); }
+    return { ...kind, items, groups };
+  }).filter(section => section.items.length);
   const onlyArchived = codes.length > 0 && !current.length && filter === "current" && !term;
   const sum = (items: QRCodeRecord[], pick: (code: QRCodeRecord) => number) => items.reduce((total, code) => total + pick(code), 0);
 
@@ -67,6 +73,8 @@ export function CodesList({ codes, origin, loading, busy, search, onSearch, filt
       <h1>Codes <span className="count">{formatNumber(current.length)}</span></h1>
       <div className="filters">
         <div className="search"><Icon name="search" /><label className="sr-only" htmlFor="code-search">Search QR codes</label><input id="code-search" type="search" placeholder="Search codes" value={search} onChange={event => onSearch(event.target.value)} /></div>
+        <label className="sr-only" htmlFor="code-kind-filter">Code type</label>
+        <select id="code-kind-filter" aria-label="Filter QR code type" value={kindFilter} onChange={event => onKindFilter(event.target.value as CodeKindFilter)}><option value="all">All code types</option>{CODE_KINDS.map(kind => <option key={kind.value} value={kind.value}>{kind.label}</option>)}</select>
         <label className="sr-only" htmlFor="code-filter">Show</label>
         <select id="code-filter" ref={filterRef} aria-label="Filter QR code status" value={filter} onChange={event => onFilter(event.target.value as CodeFilter)}>
           <option value="current">Current codes</option><option value="active">Active</option><option value="paused">Paused</option><option value="expired">Expired</option><option value="archived">Archived</option>
@@ -79,14 +87,16 @@ export function CodesList({ codes, origin, loading, busy, search, onSearch, filt
     {loading && !codes.length ? <p className="empty-line" role="status">Loading your QR codes…</p>
       : !visible.length ? <div className="empty">
         <h2>{onlyArchived ? "No current codes" : codes.length ? "No matching codes" : "No codes yet"}</h2>
-        <p>{onlyArchived ? "Your archived codes and their history are still available." : codes.length ? "Try another search or filter." : "Create a code for each event and placement, so Results can tell them apart."}</p>
-        <button type="button" className="btn primary" disabled={busy} onClick={onlyArchived ? () => onFilter("archived") : codes.length ? () => { onSearch(""); onFilter("current"); } : onNew}>{onlyArchived ? "View archived codes" : codes.length ? "Clear filters" : <><Icon name="plus" />New code</>}</button>
+        <p>{onlyArchived ? "Your archived codes and their history are still available." : codes.length ? "Try another search or filter." : "Create permanent book-cover codes and a separate code for each event and placement."}</p>
+        <button type="button" className="btn primary" disabled={busy} onClick={onlyArchived ? () => onFilter("archived") : codes.length ? () => { onSearch(""); onFilter("current"); onKindFilter("all"); } : onNew}>{onlyArchived ? "View archived codes" : codes.length ? "Clear filters" : <><Icon name="plus" />New code</>}</button>
       </div>
       : <>
-        <table className="codes-table">
+        {sections.map(section => <section key={section.value} className="code-section" aria-labelledby={`codes-${section.value}`}>
+        <div className="code-section-head"><h2 id={`codes-${section.value}`}>{section.label}</h2><span className="group-meta">{formatNumber(section.items.length)} code{section.items.length === 1 ? "" : "s"}</span></div>
+        <table className="codes-table" aria-labelledby={`codes-${section.value}`}>
           <thead><tr><th scope="col"><span className="sr-only">Artwork</span></th><th scope="col">Code</th><th scope="col">Destination</th><th scope="col" className="num">Scans</th>{showRequests && <th scope="col" className="num">Requests</th>}<th scope="col">Status</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
-          {[...groups].map(([event, items]) => <tbody key={event}>
-            <tr className="group-row"><th scope="rowgroup" colSpan={showRequests ? 7 : 6}><span className="group-name">{event}</span><span className="group-meta">{[`${items.length} code${items.length === 1 ? "" : "s"}`, `${formatNumber(sum(items, code => code.scans))} scans`, showRequests ? `${formatNumber(sum(items, code => requests.get(code.id) ?? 0))} requests` : ""].filter(Boolean).join(" · ")}</span></th></tr>
+          {[...section.groups].map(([event, items]) => <tbody key={event}>
+            {event && <tr className="group-row"><th scope="rowgroup" colSpan={showRequests ? 7 : 6}><span className="group-name">{event}</span><span className="group-meta">{[`${items.length} code${items.length === 1 ? "" : "s"}`, `${formatNumber(sum(items, code => code.scans))} scans`, showRequests ? `${formatNumber(sum(items, code => requests.get(code.id) ?? 0))} requests` : ""].filter(Boolean).join(" · ")}</span></th></tr>}
             {items.map(code => {
               const status = statusOf(code);
               return <tr key={code.id} className={code.archivedAt ? "archived" : undefined}>
@@ -111,9 +121,10 @@ export function CodesList({ codes, origin, loading, busy, search, onSearch, filt
             })}
           </tbody>)}
         </table>
+        </section>)}
         <div className="table-foot">
           <p className="help">Scans are all-time.{showRequests ? " Requests count visits from the last 12 months." : ""}</p>
-          <button type="button" className="btn ghost" onClick={() => downloadCSV("mastra-qr-codes.csv", [["Name", "Event", "Book", "Placement", "Status", "Scans", ...(showRequests ? ["Requests (12 months)"] : []), "Tracking link", "Destination"], ...visible.map(code => [code.name, code.event, code.book, code.placement, statusOf(code).label, code.scans, ...(showRequests ? [requests.get(code.id) ?? 0] : []), trackingLink(origin, code.slug), code.destination])])}><Icon name="download" />Export CSV</button>
+          <button type="button" className="btn ghost" onClick={() => downloadCSV("mastra-qr-codes.csv", [["Name", "Code type", "Event", "Book", "Placement", "Status", "Scans", ...(showRequests ? ["Requests (12 months)"] : []), "Tracking link", "Existing printed link", "Destination"], ...visible.map(code => [code.name, codeKindOf(code), code.event, code.book, code.placement, statusOf(code).label, code.scans, ...(showRequests ? [requests.get(code.id) ?? 0] : []), trackingLink(origin, code.slug), code.legacyPrintedUrl, code.destination])])}><Icon name="download" />Export CSV</button>
         </div>
       </>}
   </div>;

@@ -1,4 +1,6 @@
-/** This bundle deliberately has no Studio, account, or Books integration imports. */
+import { booksAttributionDestination, booksAttributionSigningEnabled } from "./attribution.js";
+
+/** This bundle deliberately has no Studio, account, or Books API imports. */
 export const SUPABASE_PROJECT_ORIGIN = "https://ltoyhqrorttppcitdwii.supabase.co";
 const STUDIO_URL = "https://mastra-qr-studio.vercel.app/";
 const GATEWAY_URL = `${SUPABASE_PROJECT_ORIGIN}/functions/v1/public-scan-gateway`;
@@ -79,8 +81,7 @@ function destination(input: unknown): string {
       /^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host) || host.startsWith("[")) {
     throw new Error("Invalid gateway response");
   }
-  // UTMs have already been applied by the gateway. Preserve the destination;
-  // this release never rewrites Books hosts or adds fulfillment attribution.
+  // UTMs have already been applied by the gateway. Preserve the destination.
   return url.toString();
 }
 
@@ -128,14 +129,26 @@ export async function handleScan(request: Request, dependencies: ScannerDependen
     return page(request, 503, "Please try again in a moment.");
   }
   try {
-    const response = await (dependencies.fetch ?? globalThis.fetch)(GATEWAY_URL, {
+    const count = countVisit(request);
+    const capture = count && booksAttributionSigningEnabled(env.QR_ATTRIBUTION_SECRET);
+    const metadata = scanMetadata(request, env);
+    const options = {
       method: "POST",
-      redirect: "error",
-      cache: "no-store",
+      redirect: "error" as const,
+      cache: "no-store" as const,
       signal: AbortSignal.timeout(8_000),
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-      body: JSON.stringify({ slug, count: countVisit(request), metadata: scanMetadata(request, env) }),
-    });
+    };
+    const fetcher = dependencies.fetch ?? globalThis.fetch;
+    let response = await fetcher(GATEWAY_URL, { ...options,
+      body: JSON.stringify({ slug, count, metadata, ...(capture ? { captureBooksAttribution: true } : {}) }), });
+    // Older gateway deployments reject the new optional field before querying
+    // storage. Preserve permanent printed links if the gateway is rolled back.
+    // Never retry on timeouts or ambiguous storage failures, to avoid duplicates.
+    if (capture && response.status === 400) {
+      await response.body?.cancel();
+      response = await fetcher(GATEWAY_URL, { ...options, body: JSON.stringify({ slug, count, metadata }) });
+    }
     if (response.status === 404 || response.status === 410) {
       await response.body?.cancel();
       return page(request, response.status, response.status === 410
@@ -146,7 +159,13 @@ export async function handleScan(request: Request, dependencies: ScannerDependen
       await response.body?.cancel();
       throw new Error("Gateway unavailable");
     }
-    const location = destination(await boundedJson(response));
+    const payload = await boundedJson(response);
+    const target = destination(payload);
+    const attribution = capture && payload && typeof payload === "object" && "recorded" in payload && payload.recorded === true &&
+      "booksAttributionEligible" in payload && payload.booksAttributionEligible === true && "attribution" in payload ? payload.attribution : null;
+    // Missing/invalid attribution or disabled signing leaves the tracked redirect
+    // usable. The scanner never forwards a signing credential to a visitor.
+    const location = booksAttributionDestination(target, attribution, env.QR_ATTRIBUTION_SECRET);
     return new Response(null, { status: 302, headers: { ...headers, Location: location } });
   } catch {
     dependencies.onFailure?.("gateway");

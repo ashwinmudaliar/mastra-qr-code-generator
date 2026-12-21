@@ -129,7 +129,7 @@ try{
  await page.locator('.kpis [data-metric=scans] dd').filter({hasText:String(report.totalScans)}).waitFor();
  for(const [label,key] of [['Country','byCountry'],['City','byCity'],['Device','byDevice']]){
   await breakdown.getByRole('button',{name:label,exact:true}).click();
-  for(const primaryHeading of ['Scans per day','By event'])assert.equal(await page.getByRole('heading',{name:primaryHeading,exact:true}).isVisible(),true,'Primary comparisons stay visible');
+  for(const primaryHeading of ['Scans per day','By code'])assert.equal(await page.getByRole('heading',{name:primaryHeading,exact:true}).isVisible(),true,'Primary comparisons stay visible');
   assert.deepEqual(await scanPlaces.locator('.bar-value').allTextContents(),report[key].slice(0,6).map(row=>row.scans.toLocaleString()),'Selected breakdown shows its real counts');
   assert.equal(await page.getByLabel('Analytics period',{exact:true}).inputValue(),'7');
   assert.equal(await page.getByLabel('Filter analytics by event',{exact:true}).inputValue(),'Audit 2027');

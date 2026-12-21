@@ -31,6 +31,18 @@ const designSchema = z.object({
   frame: z.enum(["none", "bottom", "banner"]), frameColor: color, caption: z.string().max(80),
 }).strict();
 export const codeInputSchema = z.object({
+  codeKind: z.enum(["event", "permanent_book_cover"]).default("event"),
+  legacyPrintedUrl: z.string().trim().max(4096).default("").transform((value, ctx) => {
+    if (!value) return "";
+    try {
+      const normalized = normalizeDestination(value);
+      if (!normalized.startsWith("https://")) throw new Error();
+      return normalized;
+    } catch {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Use a publicly accessible HTTPS address for the existing printed link." });
+      return z.NEVER;
+    }
+  }),
   name: z.string().trim().min(1, "Give your code a name.").max(120),
   destination: z.string().trim().min(1).max(4096).transform((v, ctx) => {
     try { return normalizeDestination(v); } catch (err) { ctx.addIssue({code:z.ZodIssueCode.custom,message:(err as Error).message}); return z.NEVER; }

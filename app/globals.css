@@ -140,6 +140,11 @@ input[type=date]::-webkit-calendar-picker-indicator{filter:invert(.8)}
 .auth-card h1{font-size:var(--t-lg)}
 
 /* Codes */
+.code-section{margin-top:12px;margin-bottom:16px}
+.code-section+.code-section{margin-top:32px}
+.code-section-head{display:flex;align-items:baseline;gap:12px;margin-bottom:8px}
+.code-section-head h2{font-size:var(--t-lg)}
+.existing-link input{flex:1 1 180px;min-width:0}
 .codes-table{width:100%;border-collapse:collapse}
 .codes-table thead th{font-size:var(--t-sm);font-weight:400;color:var(--muted);text-align:left;padding:10px 12px;border-bottom:1px solid var(--line)}
 .codes-table thead th.num{text-align:right}
@@ -237,6 +242,7 @@ tr.archived .code-name{color:var(--muted)}
 .outcome-note{display:flex;justify-content:flex-end;align-items:center;gap:14px;font-size:var(--t-sm)}
 .outcome-note a{display:inline-flex;align-items:center;gap:4px;min-height:32px;color:var(--text)}
 .kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));margin:0;border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--surface)}
+.kpis.with-conversion{grid-template-columns:repeat(7,minmax(0,1fr))}
 .kpis>div{display:flex;flex-direction:column;gap:6px;padding:16px 18px;border-left:1px solid var(--line);min-width:0}
 .kpis>div:first-child{border-left:0}
 .kpis dt{font-size:var(--t-sm);color:var(--muted)}
@@ -308,6 +314,10 @@ tr.archived .code-name{color:var(--muted)}
   .kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
   .kpis>div:nth-child(4){border-left:0}
   .kpis>div:nth-child(n+4){border-top:1px solid var(--line)}
+  .kpis.with-conversion{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .kpis.with-conversion>div:nth-child(4){border-left:1px solid var(--line);border-top:0}
+  .kpis.with-conversion>div:nth-child(5){border-left:0}
+  .kpis.with-conversion>div:last-child{grid-column:span 2}
   .dest-cell{max-width:180px}
   .results .refresh{order:1}
   .results .filters{order:2;flex:1 1 100%}
@@ -390,11 +400,15 @@ tr.archived .code-name{color:var(--muted)}
   .results .page-head h1{width:auto}
   .refresh{margin-left:auto;order:1}
   .results .filters{order:2}
+  .results .filters select{flex:1 1 calc(50% - 5px)}
   .outcome-note{justify-content:space-between}
   .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
   .kpis>div{border-left:0;border-top:1px solid var(--line);padding:14px 16px}
   .kpis>div:nth-child(-n+2){border-top:0}
   .kpis>div:nth-child(even){border-left:1px solid var(--line)}
+  .kpis.with-conversion{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .kpis.with-conversion>div:nth-child(4){border-top:1px solid var(--line)}
+  .kpis.with-conversion>div:last-child{grid-column:span 2}
   .kpis dd{font-size:24px}
   .kpis.scans-only{grid-template-columns:1fr}
   .kpi-note{border-left:0;border-top:1px solid var(--line)}

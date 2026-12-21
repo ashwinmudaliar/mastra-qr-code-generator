@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { FulfillmentResponse, QRCodeRecord } from "../types";
+import { matchesCodeKind, parseCodeKindFilter } from "../code-kind";
 import type { RequestContext } from "./context";
 import { booksPreviewOrigin } from "./attribution";
 import { ApiError } from "./validation";
@@ -55,10 +56,9 @@ export function fulfillmentFilters(url: URL, codes: QRCodeRecord[], now = new Da
   }
   // Archived codes retain an authorized reporting identity; filter only by
   // explicit code/event selection, never by current library visibility/status.
-  const kind = url.searchParams.get("kind") || "all";
-  if (!["all", "event", "permanent_book_cover"].includes(kind)) throw new ApiError(400, "Choose a code category.");
-  let scoped = kind === "all" ? codes : codes.filter(code =>
-    ((code as QRCodeRecord & { codeKind?: string }).codeKind ?? "event") === kind);
+  const kind = parseCodeKindFilter(url.searchParams.get("kind"));
+  if (!kind) throw new ApiError(400, "Choose a code category.");
+  let scoped = codes.filter(code => matchesCodeKind(code, kind));
   // Live scan analytics uses the code's current event label. Scope the same
   // code IDs for conversion, leaving the original visit labels in the report.
   if (live && event) scoped = scoped.filter(code => code.event === event);

@@ -1,6 +1,7 @@
 import type { QRDesign } from "./qr-design";
 export type { QRDesign } from "./qr-design";
 export type CodeStatus = "active" | "paused";
+export type CodeKind = "event" | "permanent_book_cover";
 export type UTMSettings = {
   enabled: boolean;
   source: string;
@@ -9,6 +10,8 @@ export type UTMSettings = {
   content: string;
 };
 export type QRCodeInput = {
+  codeKind: CodeKind;
+  legacyPrintedUrl: string;
   name: string;
   destination: string;
   event: string;
@@ -36,19 +39,21 @@ export type ScanRecord = {
   region: string;
   city: string;
   device: DeviceType;
+  booksAttributionEligible?: boolean;
 };
 export type Analytics = {
   totalScans: number;
+  eligibleScans: number;
   activeCodes: number;
   countries: number;
   periodDays: number;
   byDay: { date: string; scans: number }[];
   byCountry: { name: string; scans: number }[];
-  byEvent: { name: string; scans: number }[];
-  byBook: { name: string; scans: number }[];
+  byEvent: { name: string; scans: number; eligibleScans: number }[];
+  byBook: { name: string; scans: number; eligibleScans: number }[];
   byCity: { name: string; scans: number }[];
   byDevice: { name: string; scans: number }[];
-  byCode: { id: string; name: string; scans: number }[];
+  byCode: { id: string; name: string; scans: number; eligibleScans: number }[];
   recent: (ScanRecord & { codeName: string })[];
 };
 export type SessionInfo = {
@@ -63,6 +68,7 @@ export type SessionInfo = {
 
 export type FulfillmentMetrics = {
   requests: number;
+  convertedVisits?: number;
   booksRequested: number;
   booksShipped: number;
   deliveredOrders: number;

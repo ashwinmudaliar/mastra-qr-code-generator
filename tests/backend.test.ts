@@ -4,8 +4,9 @@ import { aggregateAnalytics, destinationWithUTM, deviceFromUserAgent, isAvailabl
 import { codeInputSchema, codePatchSchema, normalizeDestination, parseInput, assertSameOrigin } from "../lib/server/validation";
 import { DEFAULT_DESIGN } from "../lib/qr-design";
 import type { QRCodeRecord, ScanRecord } from "../lib/types";
+import { matchesCodeKind, parseCodeKindFilter } from "../lib/code-kind";
 
-const code:QRCodeRecord={id:"a",slug:"abcdefghijkl",name:"Books at Summit",destination:"https://www.mastrabooks.dev/?edition=2#books",event:"Summit",book:"Principles",placement:"Booth",status:"active",expiresAt:null,archivedAt:null,createdAt:"2027-01-01T00:00:00Z",updatedAt:"2027-01-01T00:00:00Z",scans:0,design:DEFAULT_DESIGN,utm:{enabled:true,source:"event",medium:"qr",campaign:"summit 2027",content:"principles"}};
+const code:QRCodeRecord={id:"a",codeKind:"event",legacyPrintedUrl:"",slug:"abcdefghijkl",name:"Books at Summit",destination:"https://www.mastrabooks.dev/?edition=2#books",event:"Summit",book:"Principles",placement:"Booth",status:"active",expiresAt:null,archivedAt:null,createdAt:"2027-01-01T00:00:00Z",updatedAt:"2027-01-01T00:00:00Z",scans:0,design:DEFAULT_DESIGN,utm:{enabled:true,source:"event",medium:"qr",campaign:"summit 2027",content:"principles"}};
 const scan=(id:string,time:string,country="US",codeId="a"):ScanRecord=>({id,codeId,scannedAt:time,country,region:"CA",city:"San Francisco",device:"Mobile"});
 test("UTM attribution preserves existing query and hash and safely encodes campaign",()=>{
   const url=new URL(destinationWithUTM(code.destination,code.utm));
@@ -55,19 +56,43 @@ test("cross-site mutations are rejected",()=>{
 test("event and book comparisons combine placements without mixing campaigns",()=>{
   const codes=[code,{...code,id:"b",name:"Summit slide",placement:"Slide"},{...code,id:"c",name:"Meetup books",event:"Meetup",book:"Patterns"}];
   const report=aggregateAnalytics(codes,[scan("one","2027-01-03T01:00:00Z"),scan("two","2027-01-03T02:00:00Z","US","b"),scan("three","2027-01-03T03:00:00Z","DE","c")],7,new Date("2027-01-03T12:00:00Z"));
-  assert.deepEqual(report.byEvent,[{name:"Summit",scans:2},{name:"Meetup",scans:1}]);
-  assert.deepEqual(report.byBook,[{name:"Principles",scans:2},{name:"Patterns",scans:1}]);
+  assert.deepEqual(report.byEvent,[{name:"Summit",scans:2,eligibleScans:0},{name:"Meetup",scans:1,eligibleScans:0}]);
+  assert.deepEqual(report.byBook,[{name:"Principles",scans:2,eligibleScans:0},{name:"Patterns",scans:1,eligibleScans:0}]);
 });
 
 test("archived codes retain scan totals and comparisons without counting as active",()=>{
   const archived={...code,status:"paused" as const,archivedAt:"2027-01-03T10:00:00Z"};
   const result=aggregateAnalytics([archived],[scan("before-archive","2027-01-03T02:00:00Z")],7,new Date("2027-01-03T12:00:00Z"));
   assert.equal(result.activeCodes,0);assert.equal(result.totalScans,1);
-  assert.deepEqual(result.byCode,[{id:code.id,name:code.name,scans:1}]);
+  assert.deepEqual(result.byCode,[{id:code.id,name:code.name,scans:1,eligibleScans:0}]);
   assert.equal(result.recent[0].codeName,code.name);
 });
 
 test("same-origin browser writes accept the request Host without trusting forwarded hosts",()=>{
   assert.doesNotThrow(()=>assertSameOrigin(new Request("http://localhost:3147/api/codes",{headers:{host:"127.0.0.1:3147",origin:"http://127.0.0.1:3147"}})));
   assert.throws(()=>assertSameOrigin(new Request("http://localhost:3147/api/codes",{headers:{host:"127.0.0.1:3147",origin:"https://evil.example.com","x-forwarded-host":"evil.example.com"}})));
+});
+
+
+test("permanent cover metadata preserves legacy printed links without replacing the Studio destination",()=>{
+  const {id,slug,createdAt,updatedAt,scans,archivedAt,...input}=code;
+  const cover = parseInput(codeInputSchema,{...input,codeKind:"permanent_book_cover",book:"Agents in Production",legacyPrintedUrl:"https://qr.example.invalid/fixture"});
+  assert.equal(cover.codeKind,"permanent_book_cover"); assert.equal(cover.legacyPrintedUrl,"https://qr.example.invalid/fixture"); assert.equal(cover.destination,input.destination);
+  assert.throws(()=>parseInput(codePatchSchema,{codeKind:"other"}));
+  for (const legacyPrintedUrl of ["http://example.com","https://user:pass@example.com","https://localhost"]) assert.throws(()=>parseInput(codePatchSchema,{legacyPrintedUrl}));
+  assert.deepEqual(parseInput(codePatchSchema,{name:"Updated"}),{name:"Updated"});
+  assert.equal(matchesCodeKind(cover,"permanent_book_cover"),true);
+  assert.equal(matchesCodeKind(cover,"event"),false);
+  assert.equal(matchesCodeKind({},"event"),true);
+  assert.equal(parseCodeKindFilter(null),"all"); assert.equal(parseCodeKindFilter("wrong"),null);
+});
+
+test("historical and non-Books visits remain total scans but only eligible visits enter conversion denominator",()=>{
+  const cover={...code,id:"cover",codeKind:"permanent_book_cover" as const,book:"Agents in Production",placement:"Back of book"};
+  const time="2027-01-03T02:00:00Z";
+  const report=aggregateAnalytics([code,cover],[scan("historic-book",time,"US","cover"),{...scan("connected-book",time,"US","cover"),booksAttributionEligible:true},scan("non-books",time)],7,new Date("2027-01-03T12:00:00Z"));
+  assert.equal(report.totalScans,3); assert.equal(report.eligibleScans,1);
+  assert.deepEqual(report.byCode.find(row=>row.id==="cover"),{id:"cover",name:cover.name,scans:2,eligibleScans:1});
+  assert.equal(report.byCode.find(row=>row.id==="a")?.eligibleScans,0);
+  assert.equal(report.byBook.find(row=>row.name==="Agents in Production")?.eligibleScans,1);
 });

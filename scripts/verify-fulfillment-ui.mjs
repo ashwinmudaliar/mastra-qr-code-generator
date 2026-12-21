@@ -59,6 +59,7 @@ try {
   await expect(page.getByText('Book requests simulated in preview', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Test requests' })).toHaveAttribute('href', 'https://books-preview.example.invalid/qr-preview');
   // Requests made under a code's earlier event label nest under its current event.
+  await group('Compare by').getByRole('button', { name: 'Event', exact: true }).click();
   await expect(table.getByText(`Requested under its earlier label “${event}”`, { exact: true })).toBeVisible();
   await expect(table.getByText('Renamed campaign', { exact: true })).toBeVisible();
   await expect(page.getByLabel('Filter analytics by event').locator('option', { hasText: event })).toHaveCount(1);

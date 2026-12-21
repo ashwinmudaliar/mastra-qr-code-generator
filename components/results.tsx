@@ -4,23 +4,37 @@ import { useEffect, useMemo, useState } from "react";
 import { ScanChart } from "./scan-chart";
 import { Icon, Segmented, api, downloadCSV, formatNumber, formatTime } from "./ui";
 import type { Analytics, FulfillmentMetrics, FulfillmentReport, FulfillmentResponse, QRCodeRecord } from "@/lib/types";
+import { CODE_KINDS, matchesCodeKind, type CodeKindFilter } from "@/lib/code-kind";
 
-const METRICS: (keyof FulfillmentMetrics)[] = ["requests", "booksRequested", "booksShipped", "deliveredOrders", "needsAttention"];
+const METRICS = ["requests", "booksRequested", "booksShipped", "deliveredOrders", "needsAttention"] as const;
 const zero = (): FulfillmentMetrics => ({ requests: 0, booksRequested: 0, booksShipped: 0, deliveredOrders: 0, needsAttention: 0 });
-function add(target: FulfillmentMetrics, source: FulfillmentMetrics) { for (const key of METRICS) target[key] += source[key]; }
+function add(target: FulfillmentMetrics, source: FulfillmentMetrics) {
+  for (const key of METRICS) target[key] += source[key];
+  if (source.convertedVisits !== undefined) target.convertedVisits = (target.convertedVisits ?? 0) + source.convertedVisits;
+}
+export function conversionRate(visits: number | undefined, scans: number | undefined): string {
+  if (visits === undefined || scans === undefined || scans <= 0 || visits < 0 || visits > scans) return "—";
+  return new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 }).format(visits / scans);
+}
 
-type FulfillmentState = { query: string; response: FulfillmentResponse | null; error: string; loading: boolean };
+function filterKey(query: string): string {
+  const filters = new URLSearchParams(query);
+  filters.delete("to");
+  return filters.toString();
+}
+
+type FulfillmentState = { query: string; loadedQuery: string; response: FulfillmentResponse | null; error: string; loading: boolean };
 
 /**
  * Fulfillment results for a filter query. A failed refresh keeps the last
  * successful report for the same filters; a filter change never shows stale counts.
  */
 export function useFulfillment(query: string, refresh: number, revision: string) {
-  const [state, setState] = useState<FulfillmentState>({ query: "", response: null, error: "", loading: true });
+  const [state, setState] = useState<FulfillmentState>({ query: "", loadedQuery: "", response: null, error: "", loading: true });
   useEffect(() => {
     const controller = new AbortController();
     let current = true;
-    setState(previous => ({ query, response: previous.query === query ? previous.response : null, error: "", loading: true }));
+    setState(previous => { const sameFilters = filterKey(previous.query) === filterKey(query); return { query, loadedQuery: sameFilters ? previous.loadedQuery : "", response: sameFilters ? previous.response : null, error: "", loading: true }; });
     void (async () => {
       try {
         const response = await fetch(`/api/fulfillment?${query}`, { cache: "no-store", signal: controller.signal });
@@ -29,9 +43,9 @@ export function useFulfillment(query: string, refresh: number, revision: string)
         if (result.status === "unavailable") throw new Error(result.message || "Book request results are temporarily unavailable.");
         if (result.status !== "connected" && result.status !== "not_configured") throw new Error("Book request results could not be read.");
         if (result.status === "connected" && !result.report) throw new Error("Book request results could not be read.");
-        if (current) setState({ query, response: result, error: "", loading: false });
+        if (current) setState({ query, loadedQuery: query, response: result, error: "", loading: false });
       } catch (error) {
-        if (current) setState(previous => ({ query, response: previous.query === query ? previous.response : null, error: error instanceof Error ? error.message : "Book request results are temporarily unavailable.", loading: false }));
+        if (current) setState(previous => ({ query, loadedQuery: previous.query === query ? previous.loadedQuery : "", response: previous.query === query ? previous.response : null, error: error instanceof Error ? error.message : "Book request results are temporarily unavailable.", loading: false }));
       }
     })();
     return () => { current = false; controller.abort(); };
@@ -40,6 +54,7 @@ export function useFulfillment(query: string, refresh: number, revision: string)
   const response = current ? state.response : null;
   return {
     response,
+    loadedQuery: current ? state.loadedQuery : "",
     report: response?.status === "connected" ? response.report : null,
     notConfigured: response?.status === "not_configured",
     loading: !current || state.loading,
@@ -47,20 +62,20 @@ export function useFulfillment(query: string, refresh: number, revision: string)
   };
 }
 
-type Row = { key: string; name: string; detail?: string; scans: number; metrics: FulfillmentMetrics | null; earlier: { label: string; metrics: FulfillmentMetrics }[] };
+type Row = { key: string; name: string; detail?: string; scans: number; eligibleScans: number; metrics: FulfillmentMetrics | null; earlier: { label: string; metrics: FulfillmentMetrics }[] };
 type Group = "event" | "code" | "book";
 
 export function comparisonRows(group: Group, analytics: Analytics | null, report: FulfillmentReport | null, codes: QRCodeRecord[]): Row[] {
   const rows = new Map<string, Row>();
   const ensure = (key: string, name: string, detail?: string) => {
     let row = rows.get(key);
-    if (!row) { row = { key, name, detail, scans: 0, metrics: null, earlier: [] }; rows.set(key, row); }
+    if (!row) { row = { key, name, detail, scans: 0, eligibleScans: 0, metrics: null, earlier: [] }; rows.set(key, row); }
     return row;
   };
   const metricsOf = (row: Row) => row.metrics ?? (row.metrics = zero());
   const byId = new Map(codes.map(code => [code.id, code]));
   if (group === "event") {
-    for (const item of analytics?.byEvent ?? []) ensure(item.name, item.name).scans += item.scans;
+    for (const item of analytics?.byEvent ?? []) { const row = ensure(item.name, item.name); row.scans += item.scans; row.eligibleScans += item.eligibleScans ?? 0; }
     for (const item of report?.byCode ?? []) {
       const frozen = item.event || "No event label";
       const code = byId.get(item.codeId);
@@ -76,10 +91,10 @@ export function comparisonRows(group: Group, analytics: Analytics | null, report
   } else if (group === "code") {
     const label = (id: string, fallback: string) => { const code = byId.get(id); return code ? `${code.name}${code.archivedAt ? " (archived)" : ""}` : fallback; };
     const detail = (id: string) => { const code = byId.get(id); return code ? [code.event, code.placement].filter(Boolean).join(" · ") : undefined; };
-    for (const item of analytics?.byCode ?? []) ensure(item.id, label(item.id, item.name), detail(item.id)).scans += item.scans;
+    for (const item of analytics?.byCode ?? []) { const row = ensure(item.id, label(item.id, item.name), detail(item.id)); row.scans += item.scans; row.eligibleScans += item.eligibleScans ?? 0; }
     for (const item of report?.byCode ?? []) add(metricsOf(ensure(item.codeId, label(item.codeId, "QR code"), detail(item.codeId))), item);
   } else {
-    for (const item of analytics?.byBook ?? []) ensure(item.name, item.name).scans += item.scans;
+    for (const item of analytics?.byBook ?? []) { const row = ensure(item.name, item.name); row.scans += item.scans; row.eligibleScans += item.eligibleScans ?? 0; }
     for (const item of report?.byCode ?? []) { const name = item.book || "No book label"; add(metricsOf(ensure(name, name)), item); }
   }
   const requests = (row: Row) => (row.metrics?.requests ?? 0) + row.earlier.reduce((sum, entry) => sum + entry.metrics.requests, 0);
@@ -97,7 +112,7 @@ function Bars({ rows, unit }: { rows: { name: string; value: number }[]; unit?: 
 
 const plural = (value: number, word: string) => `${formatNumber(value)} ${word}${value === 1 ? "" : "s"}`;
 
-export type ResultsFilters = { days: string; event: string; codeId: string };
+export type ResultsFilters = { days: string; kind: CodeKindFilter; event: string; codeId: string };
 
 export function Results({ codes, filters, onFilters, historical, onHistorical }: {
   codes: QRCodeRecord[];
@@ -106,15 +121,16 @@ export function Results({ codes, filters, onFilters, historical, onHistorical }:
   historical: { codeId: string; event: string }[];
   onHistorical: (rows: { codeId: string; event: string }[]) => void;
 }) {
-  const query = `days=${filters.days}${filters.event ? `&event=${encodeURIComponent(filters.event)}` : ""}${filters.codeId ? `&codeId=${encodeURIComponent(filters.codeId)}` : ""}`;
   const [refresh, setRefresh] = useState(0);
   const revision = codes.map(code => `${code.id}:${code.updatedAt}:${code.archivedAt ?? ""}`).join("|");
+  const cutoff = useMemo(() => new Date().toISOString(), [filters.days, filters.kind, filters.event, filters.codeId, refresh, revision]);
+  const query = `days=${filters.days}&to=${encodeURIComponent(cutoff)}${filters.kind !== "all" ? `&kind=${filters.kind}` : ""}${filters.event ? `&event=${encodeURIComponent(filters.event)}` : ""}${filters.codeId ? `&codeId=${encodeURIComponent(filters.codeId)}` : ""}`;
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
   const [analyticsKey, setAnalyticsKey] = useState("");
   const [analyticsLoading, setAnalyticsLoading] = useState(true);
   const [analyticsError, setAnalyticsError] = useState("");
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
-  const [group, setGroup] = useState<Group>("event");
+  const [group, setGroup] = useState<Group>("code");
   const [scanBreakdown, setScanBreakdown] = useState<"country" | "city" | "device">("country");
   const [shipBreakdown, setShipBreakdown] = useState<"country" | "city">("country");
   const fulfillment = useFulfillment(query, refresh, revision);
@@ -130,19 +146,25 @@ export function Results({ codes, filters, onFilters, historical, onHistorical }:
   }, [query, refresh, revision]);
 
   useEffect(() => {
-    if (fulfillment.report && !filters.event && !filters.codeId) onHistorical(fulfillment.report.byCode.map(row => ({ codeId: row.codeId, event: row.event })));
-  }, [fulfillment.report, filters.event, filters.codeId, onHistorical]);
+    if (fulfillment.report && filters.kind === "all" && !filters.event && !filters.codeId) onHistorical(fulfillment.report.preview ? fulfillment.report.byCode.map(row => ({ codeId: row.codeId, event: row.event })) : []);
+  }, [fulfillment.report, filters.kind, filters.event, filters.codeId, onHistorical]);
 
-  const scans = analyticsKey === query ? analytics : null;
+  const scans = filterKey(analyticsKey) === filterKey(query) ? analytics : null;
   const report = fulfillment.report;
   const loading = analyticsLoading || fulfillment.loading;
   const rows = useMemo(() => comparisonRows(group, scans, report, codes), [group, scans, report, codes]);
-  const currentEvents = new Set(codes.map(code => code.event).filter(Boolean));
-  const eventOptions = [...new Set([...codes.map(code => code.event), ...historical.map(item => item.event), filters.event].filter(Boolean))].sort();
-  const codeOptions = codes.filter(code => !filters.event || code.event === filters.event || historical.some(item => item.codeId === code.id && item.event === filters.event));
+  const categoryCodes = codes.filter(code => matchesCodeKind(code, filters.kind));
+  const eventCodes = categoryCodes.filter(code => matchesCodeKind(code, "event"));
+  const eventCodeIds = new Set(eventCodes.map(code => code.id));
+  const currentEvents = new Set(eventCodes.map(code => code.event).filter(Boolean));
+  const eventOptions = [...new Set([...currentEvents, ...historical.filter(item => eventCodeIds.has(item.codeId)).map(item => item.event), filters.event].filter(Boolean))].sort();
+  const codeOptions = categoryCodes.filter(code => !filters.event || code.event === filters.event || historical.some(item => item.codeId === code.id && item.event === filters.event));
   const failedRefresh = (fulfillment.error && report) || (analyticsError && scans);
   const showFulfillment = !fulfillment.notConfigured;
   const totals = report?.totals;
+  const hasConversions = !!report && !report.preview && report.totals.convertedVisits !== undefined;
+  const conversionReady = hasConversions && !!scans && analyticsKey === fulfillment.loadedQuery;
+  const showCodeConversions = hasConversions && group === "code";
   const untracked = report?.coverage.untrackedDeliveryRequests ?? 0;
   const value = (number: number | undefined) => number === undefined ? "—" : formatNumber(number);
   const scanRows = scans ? (scanBreakdown === "country" ? scans.byCountry : scanBreakdown === "city" ? scans.byCity : scans.byDevice).map(row => ({ name: row.name, value: row.scans })) : [];
@@ -156,11 +178,17 @@ export function Results({ codes, filters, onFilters, historical, onHistorical }:
         <select id="results-period" aria-label="Analytics period" value={filters.days} onChange={event => onFilters({ ...filters, days: event.target.value })}>
           <option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last 365 days</option>
         </select>
-        <label className="sr-only" htmlFor="results-event">Event</label>
-        <select id="results-event" aria-label="Filter analytics by event" value={filters.event} onChange={event => onFilters({ ...filters, event: event.target.value, codeId: "" })}>
+        <label className="sr-only" htmlFor="results-kind">Code type</label>
+        <select id="results-kind" aria-label="Filter analytics by code type" value={filters.kind} onChange={event => {
+          const kind = event.target.value as CodeKindFilter;
+          if (kind === "permanent_book_cover" && group === "event") setGroup("book");
+          onFilters({ ...filters, kind, event: "", codeId: "" });
+        }}><option value="all">All code types</option>{CODE_KINDS.map(kind => <option key={kind.value} value={kind.value}>{kind.label}</option>)}</select>
+        {filters.kind !== "permanent_book_cover" && <><label className="sr-only" htmlFor="results-event">Event</label>
+        <select id="results-event" aria-label="Filter analytics by event" value={filters.event} onChange={event => onFilters({ ...filters, kind: event.target.value ? "event" : filters.kind, event: event.target.value, codeId: "" })}>
           <option value="">All events</option>
           {eventOptions.map(event => <option key={event} value={event}>{currentEvents.has(event) ? event : `${event} (earlier label)`}</option>)}
-        </select>
+        </select></>}
         <label className="sr-only" htmlFor="results-code">QR code</label>
         <select id="results-code" aria-label="Filter analytics by QR code" value={filters.codeId} onChange={event => onFilters({ ...filters, codeId: event.target.value })}>
           <option value="">All codes</option>
@@ -180,10 +208,11 @@ export function Results({ codes, filters, onFilters, historical, onHistorical }:
 
     <section aria-label="Outcomes" className="outcomes">
       {report?.preview && <div className="outcome-note"><span className="tag simulated">Book requests simulated in preview</span>{fulfillment.response?.previewOrigin && <a href={`${fulfillment.response.previewOrigin}/qr-preview`} target="_blank" rel="noopener noreferrer">Test requests <Icon name="external" size={14} /></a>}</div>}
-      <dl className={`kpis ${showFulfillment ? "" : "scans-only"}`}>
+      <dl className={`kpis ${showFulfillment ? "" : "scans-only"} ${hasConversions ? "with-conversion" : ""}`}>
         <div data-metric="scans"><dt>Scans</dt><dd>{value(scans?.totalScans)}</dd><span>Link visits</span></div>
         {showFulfillment ? <>
           <div data-metric="requests"><dt>Requests</dt><dd>{value(totals?.requests)}</dd><span>Form submissions</span></div>
+          {hasConversions && <div data-metric="conversion"><dt>Scan-to-request</dt><dd>{conversionReady ? conversionRate(totals?.convertedVisits, scans?.eligibleScans) : "—"}</dd><span>{conversionReady ? `${value(totals?.convertedVisits)} of ${value(scans?.eligibleScans)} eligible visits` : "Awaiting matching results"}</span></div>}
           <div data-metric="booksRequested"><dt>Books requested</dt><dd>{value(totals?.booksRequested)}</dd><span>Copies</span></div>
           <div data-metric="booksShipped"><dt>Books shipped</dt><dd>{value(totals?.booksShipped)}</dd><span>Copies</span></div>
           <div data-metric="deliveredOrders"><dt>Delivered</dt><dd>{value(totals?.deliveredOrders)}</dd><span>Requests{untracked ? ` · ${formatNumber(untracked)} untracked` : ""}</span></div>
@@ -205,16 +234,16 @@ export function Results({ codes, filters, onFilters, historical, onHistorical }:
 
     <section className="panel" aria-labelledby="by-heading">
       <div className="panel-head"><h2 id="by-heading">By {group === "code" ? "code" : group}</h2>
-        <Segmented label="Compare by" value={group} onChange={setGroup} options={[{ value: "event", label: "Event" }, { value: "code", label: "Code" }, { value: "book", label: "Book" }]} />
+        <Segmented label="Compare by" value={group} onChange={setGroup} options={[...(filters.kind === "permanent_book_cover" ? [] : [{ value: "event" as const, label: "Event" }]), { value: "code", label: "Code" }, { value: "book", label: "Book" }]} />
       </div>
       {rows.length ? <table className="by-table">
         <thead><tr><th scope="col">{group === "event" ? "Event" : group === "code" ? "QR code" : "Book label"}</th><th scope="col" className="num">Scans</th>
-          {showFulfillment && <><th scope="col" className="num">Requests</th><th scope="col" className="num">Books requested</th><th scope="col" className="num">Books shipped</th><th scope="col" className="num">Delivered</th><th scope="col" className="num">Attention</th></>}</tr></thead>
+          {showFulfillment && <><th scope="col" className="num">Requests</th>{showCodeConversions && <th scope="col" className="num">Conversion</th>}<th scope="col" className="num">Books requested</th><th scope="col" className="num">Books shipped</th><th scope="col" className="num">Delivered</th><th scope="col" className="num">Attention</th></>}</tr></thead>
         <tbody>{rows.map(row => [
           <tr key={row.key} className={row.earlier.length ? "has-earlier" : undefined}>
             <th scope="row"><span className="row-name">{row.name}</span>{row.detail && <span className="row-detail">{row.detail}</span>}</th>
             <td className="num" data-label="Scans">{formatNumber(row.scans)}</td>
-            {showFulfillment && METRICS.map(key => <td key={key} className={`num ${key === "needsAttention" && row.metrics?.needsAttention ? "attention" : ""}`} data-label={{ requests: "Requests", booksRequested: "Books requested", booksShipped: "Books shipped", deliveredOrders: "Delivered", needsAttention: "Attention" }[key]}>{row.metrics ? formatNumber(row.metrics[key]) : report ? "—" : ""}</td>)}
+            {showFulfillment && METRICS.map(key => [<td key={key} className={`num ${key === "needsAttention" && row.metrics?.needsAttention ? "attention" : ""}`} data-label={{ requests: "Requests", booksRequested: "Books requested", booksShipped: "Books shipped", deliveredOrders: "Delivered", needsAttention: "Attention" }[key]}>{row.metrics ? formatNumber(row.metrics[key]) : report ? "—" : ""}</td>, key === "requests" && showCodeConversions ? <td key="conversion" className="num" data-label="Conversion">{conversionReady ? conversionRate(row.metrics ? row.metrics.convertedVisits : 0, row.eligibleScans) : "—"}{row.eligibleScans > 0 && <span className="row-detail">{formatNumber(row.eligibleScans)} eligible</span>}</td> : null])}
           </tr>,
           ...row.earlier.map(entry => <tr key={`${row.key}-${entry.label}`} className="earlier">
             <th scope="row"><span className="row-detail">Requested under its earlier label “{entry.label}”</span></th>
@@ -247,6 +276,6 @@ export function Results({ codes, filters, onFilters, historical, onHistorical }:
       </> : <p className="empty-line">Visits appear here after a saved link is opened.</p>}
     </details>}
 
-    <p className="footnote">Scans are visits to a tracking link, not people, and can include automated previews. A request for 20 of both books counts as 1 request and 40 books.</p>
+    <p className="footnote">Scans are tracking-link visits and can include automated previews. {hasConversions && "Conversion is the share of eligible tracking-link visits that led to a book request. Visits recorded before order attribution or pointing outside Books still count in total Scans. "}A request for 20 of both books counts as 1 request and 40 books.</p>
   </div>;
 }

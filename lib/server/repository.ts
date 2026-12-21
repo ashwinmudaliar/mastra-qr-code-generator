@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { QRCodeInput, QRCodeRecord, ScanRecord } from "../types";
+import { codeKindOf } from "../code-kind";
 import type { RequestContext } from "./context";
 import { localTransaction } from "./local-store";
 import { ApiError } from "./validation";
@@ -8,10 +9,10 @@ import { workspaceRequest } from "./private-preview";
 
 type Row = Record<string, any>;
 function fromRow(row:Row):QRCodeRecord {
-  return {id:row.id,slug:row.slug,name:row.name,destination:row.destination,event:row.event,book:row.book,placement:row.placement,status:row.status,expiresAt:row.expires_at,archivedAt:row.archived_at??null,design:row.design,utm:row.utm,createdAt:row.created_at,updatedAt:row.updated_at,scans:row.scans?.[0]?.count??0};
+  return {id:row.id,slug:row.slug,codeKind:codeKindOf({codeKind:row.code_kind}),legacyPrintedUrl:row.legacy_printed_url??"",name:row.name,destination:row.destination,event:row.event,book:row.book,placement:row.placement,status:row.status,expiresAt:row.expires_at,archivedAt:row.archived_at??null,design:row.design,utm:row.utm,createdAt:row.created_at,updatedAt:row.updated_at,scans:row.scans?.[0]?.count??0};
 }
 function toRow(input:Partial<QRCodeInput>) {
-  const row:Row={...input}; if("expiresAt" in row) {row.expires_at=row.expiresAt;delete row.expiresAt;} return row;
+  const row:Row={...input}; if("codeKind" in row) {row.code_kind=row.codeKind;delete row.codeKind;} if("legacyPrintedUrl" in row) {row.legacy_printed_url=row.legacyPrintedUrl;delete row.legacyPrintedUrl;} if("expiresAt" in row) {row.expires_at=row.expiresAt;delete row.expiresAt;} return row;
 }
 function check(error:{message:string;code?:string}|null) { if(error) throw new Error(`Database request failed (${error.code??"unknown"}): ${error.message}`); }
 export async function listCodes(ctx:RequestContext):Promise<QRCodeRecord[]> {
@@ -74,21 +75,21 @@ async function setArchived(ctx:RequestContext,id:string,archive:boolean):Promise
 }
 export const archiveCode=(ctx:RequestContext,id:string)=>setArchived(ctx,id,true);
 export const restoreCode=(ctx:RequestContext,id:string)=>setArchived(ctx,id,false);
-export async function getScans(ctx:RequestContext,codes:QRCodeRecord[],days:number):Promise<ScanRecord[]> {
+export async function getScans(ctx:RequestContext,codes:QRCodeRecord[],days:number,to=new Date()):Promise<ScanRecord[]> {
   const ids=codes.map(c=>c.id);if(!ids.length)return[];
-  const since=new Date();since.setUTCHours(0,0,0,0);since.setUTCDate(since.getUTCDate()-days+1);
-  if(ctx.mode==="local")return localTransaction(data=>data.scans.filter(s=>ids.includes(s.codeId)&&s.scannedAt>=since.toISOString()));
-  const result:ScanRecord[]=[];const until=new Date().toISOString();
+  const since=new Date(to);since.setUTCHours(0,0,0,0);since.setUTCDate(since.getUTCDate()-days+1);
+  if(ctx.mode==="local")return localTransaction(data=>data.scans.filter(s=>ids.includes(s.codeId)&&s.scannedAt>=since.toISOString()&&s.scannedAt<to.toISOString()));
+  const result:ScanRecord[]=[];const until=to.toISOString();
   for(let offset=0;;offset+=1000) {
     if(ctx.mode==="private") {
       const {scans}=await workspaceRequest<{scans:Row[]}>({operation:"scans",since:since.toISOString(),until,...(ids.length===1?{codeId:ids[0]}:{}),offset});
-      result.push(...scans.filter(scan=>ids.includes(scan.code_id)).map(s=>({id:s.id,codeId:s.code_id,scannedAt:s.scanned_at,country:s.country,region:s.region,city:s.city,device:s.device})));
+      result.push(...scans.filter(scan=>ids.includes(scan.code_id)).map(s=>({id:s.id,codeId:s.code_id,scannedAt:s.scanned_at,country:s.country,region:s.region,city:s.city,device:s.device,booksAttributionEligible:s.books_attribution_eligible===true})));
       if(scans.length<1000)break;continue;
     }
-    let query=ctx.db.from("qr_studio_scans").select("id,code_id,scanned_at,country,region,city,device,qr_studio_codes!inner(owner_id)").eq("qr_studio_codes.owner_id",ctx.libraryOwnerId).gte("scanned_at",since.toISOString()).lte("scanned_at",until).order("scanned_at").order("id").range(offset,offset+999);
+    let query=ctx.db.from("qr_studio_scans").select("id,code_id,scanned_at,country,region,city,device,books_attribution_eligible,qr_studio_codes!inner(owner_id)").eq("qr_studio_codes.owner_id",ctx.libraryOwnerId).gte("scanned_at",since.toISOString()).lt("scanned_at",until).order("scanned_at").order("id").range(offset,offset+999);
     if(ids.length===1)query=query.eq("code_id",ids[0]);
     const {data,error}=await query;
-    check(error);result.push(...(data??[]).map(s=>({id:s.id,codeId:s.code_id,scannedAt:s.scanned_at,country:s.country,region:s.region,city:s.city,device:s.device})));
+    check(error);result.push(...(data??[]).map(s=>({id:s.id,codeId:s.code_id,scannedAt:s.scanned_at,country:s.country,region:s.region,city:s.city,device:s.device,booksAttributionEligible:s.books_attribution_eligible===true})));
     if(!data||data.length<1000)break;
   }
   return result;
@@ -99,8 +100,9 @@ export async function findScanCode(slug:string,local:boolean):Promise<QRCodeReco
   const {data,error}=await createScanClient().from("qr_studio_codes").select("*").eq("slug",slug).maybeSingle();check(error);return data?fromRow(data):null;
 }
 export async function recordScan(codeId:string,metadata:Omit<ScanRecord,"id"|"codeId"|"scannedAt">,local:boolean) {
-  const scan:ScanRecord={id:randomUUID(),codeId,scannedAt:new Date().toISOString(),...metadata};
+  const {booksAttributionEligible,...details}=metadata;
+  const scan:ScanRecord={id:randomUUID(),codeId,scannedAt:new Date().toISOString(),...details,booksAttributionEligible:booksAttributionEligible===true};
   if(local)return localTransaction(data=>{data.scans.push(scan);return scan;},true);
-  const{error}=await createScanClient().from("qr_studio_scans").insert({id:scan.id,code_id:codeId,scanned_at:scan.scannedAt,...metadata});check(error);
+  const{error}=await createScanClient().from("qr_studio_scans").insert({id:scan.id,code_id:codeId,scanned_at:scan.scannedAt,...details,books_attribution_eligible:scan.booksAttributionEligible});check(error);
   return scan;
 }

@@ -12,7 +12,7 @@ const otherWorkspace = "10000000-0000-4000-8000-000000000002";
 const codeId = "10000000-0000-4000-8000-000000000011";
 const otherCodeId = "10000000-0000-4000-8000-000000000012";
 const input = {
-  name: "Workspace test", destination: "https://www.mastrabooks.dev/?book=both#claim", event: "Test event", book: "Both books", placement: "Table",
+  codeKind: "event" as const, legacyPrintedUrl: "", name: "Workspace test", destination: "https://www.mastrabooks.dev/?book=both#claim", event: "Test event", book: "Both books", placement: "Table",
   status: "active" as const, expiresAt: null, design: DEFAULT_DESIGN,
   utm: { enabled: true, source: "event", medium: "qr", campaign: "test-event", content: "table" },
 };
@@ -124,7 +124,9 @@ test("Supabase adapter scopes every read and mutation, preserves slug, and keeps
   });
   const store = createWorkspaceStore(db);
   assert.equal((await store.list(workspaceId, 1000)).length, 1);
-  const created = await store.create(workspaceId, input);
+  const created = await store.create(workspaceId, { ...input, codeKind: "permanent_book_cover", legacyPrintedUrl: "https://qr.example.invalid/fixture" });
+  assert.equal(created.code_kind, "permanent_book_cover");
+  assert.equal(created.legacy_printed_url, "https://qr.example.invalid/fixture");
   assert.match(String(created.id), /^[0-9a-f-]{36}$/);
   assert.match(String(created.slug), /^[A-Za-z0-9_-]{12}$/);
   assert.equal(created.owner_id, null); assert.equal(created.private_workspace_id, workspaceId);

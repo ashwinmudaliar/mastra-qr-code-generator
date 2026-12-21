@@ -16,7 +16,7 @@ export type WorkspaceStore = {
   scans: (workspaceId: string, query: ScanQuery) => Promise<Record<string, unknown>[]>;
 };
 
-const columns = "id,slug,name,destination,event,book,placement,status,expires_at,archived_at,design,utm,created_at,updated_at";
+const columns = "id,slug,code_kind,legacy_printed_url,name,destination,event,book,placement,status,expires_at,archived_at,design,utm,created_at,updated_at";
 const withScans = `${columns},scans:qr_studio_scans(count)`;
 function databaseError(error: unknown) { if (error) throw new Error("Workspace database request failed"); }
 function toRow(input: Input | Patch): Record<string, unknown> {
@@ -26,6 +26,8 @@ function toRow(input: Input | Patch): Record<string, unknown> {
   for (const key of ["name", "destination", "event", "book", "placement", "status", "design", "utm"] as const) {
     if (key in input) row[key] = input[key];
   }
+  if ("codeKind" in input) row.code_kind = input.codeKind;
+  if ("legacyPrintedUrl" in input) row.legacy_printed_url = input.legacyPrintedUrl;
   if ("expiresAt" in input) row.expires_at = input.expiresAt;
   return row;
 }
@@ -73,7 +75,7 @@ export function createWorkspaceStore(db: SupabaseClient): WorkspaceStore {
     restore: (workspaceId, id) => setArchived(workspaceId, id, false),
     async scans(workspaceId, query) {
       let request = db.from("qr_studio_scans")
-        .select("id,code_id,scanned_at,country,region,city,device,qr_studio_codes!inner(private_workspace_id,owner_id)")
+        .select("id,code_id,scanned_at,country,region,city,device,books_attribution_eligible,qr_studio_codes!inner(private_workspace_id,owner_id)")
         .eq("qr_studio_codes.private_workspace_id", workspaceId).is("qr_studio_codes.owner_id", null)
         .gte("scanned_at", query.since).lte("scanned_at", query.until)
         .order("scanned_at").order("id").range(query.offset, query.offset + 999);

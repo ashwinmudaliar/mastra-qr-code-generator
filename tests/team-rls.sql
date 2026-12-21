@@ -49,13 +49,19 @@ begin
   values ('50000000-0000-4000-8000-000000000012', library, 'teamrls00002', 'Member code', 'https://example.invalid');
   update public.qr_studio_codes set destination = 'https://example.invalid/edited' where id = original;
   if not found then raise exception 'Member edit denied'; end if;
+  update public.qr_studio_codes set code_kind = 'permanent_book_cover', legacy_printed_url = 'https://qr.example.invalid/printed' where id = original;
+  if not found then raise exception 'Member cover metadata edit denied'; end if;
+  begin
+    update public.qr_studio_codes set code_kind = 'invalid' where id = original;
+    raise exception 'Invalid code type accepted';
+  exception when check_violation then null; end;
   update public.qr_studio_codes set archived_at = now(), status = 'paused' where id = original;
   if not found or not exists (select from public.qr_studio_scans where code_id = original)
     then raise exception 'Member archive or scan history failed'; end if;
   update public.qr_studio_codes set archived_at = null where id = original and archived_at is not null;
   if not found then raise exception 'Member restore denied'; end if;
 
-  update public.qr_studio_codes set name = 'Forbidden'
+  update public.qr_studio_codes set name = 'Forbidden', code_kind = 'permanent_book_cover'
     where id in ('50000000-0000-4000-8000-000000000013', '50000000-0000-4000-8000-000000000014');
   if found then raise exception 'Member edited an unrelated code'; end if;
   begin

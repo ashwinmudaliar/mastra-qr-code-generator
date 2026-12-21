@@ -40,13 +40,17 @@ export function aggregateAnalytics(codes: QRCodeRecord[], scans: ScanRecord[], p
   start.setUTCDate(start.getUTCDate() - periodDays + 1);
   for (let i=0;i<periodDays;i++) { const d = new Date(start); d.setUTCDate(d.getUTCDate()+i); byDate.set(d.toISOString().slice(0,10),0); }
   const codeMap = new Map(codes.map(c=>[c.id,c]));
-  const filtered = scans.filter(s=>codeMap.has(s.codeId) && new Date(s.scannedAt)>=start && new Date(s.scannedAt)<=now);
+  const filtered = scans.filter(s=>codeMap.has(s.codeId) && new Date(s.scannedAt)>=start && new Date(s.scannedAt)<now);
   const countries = new Map<string,number>();
   const cities = new Map<string,number>();
   const devices = new Map<string,number>();
   const perCode = new Map<string,number>();
   const events = new Map<string,number>();
   const books = new Map<string,number>();
+  const eligibleByCode = new Map<string,number>();
+  const eligibleByEvent = new Map<string,number>();
+  const eligibleByBook = new Map<string,number>();
+  let eligibleScans = 0;
   for(const scan of filtered) {
     const date = scan.scannedAt.slice(0,10);
     byDate.set(date,(byDate.get(date)??0)+1);
@@ -60,17 +64,24 @@ export function aggregateAnalytics(codes: QRCodeRecord[], scans: ScanRecord[], p
     const book = code.book || "No book label";
     events.set(event,(events.get(event)??0)+1);
     books.set(book,(books.get(book)??0)+1);
+    if (scan.booksAttributionEligible === true) {
+      eligibleScans++;
+      eligibleByCode.set(scan.codeId, (eligibleByCode.get(scan.codeId) ?? 0) + 1);
+      eligibleByEvent.set(event, (eligibleByEvent.get(event) ?? 0) + 1);
+      eligibleByBook.set(book, (eligibleByBook.get(book) ?? 0) + 1);
+    }
   }
   const entries = (map:Map<string,number>)=>[...map].map(([name,scans])=>({name,scans})).sort((a,b)=>b.scans-a.scans);
   return {
-    totalScans:filtered.length,
+    totalScans:filtered.length, eligibleScans,
     activeCodes:codes.filter(c=>isAvailable(c,now.getTime())).length,
     countries:[...countries.keys()].filter(c=>c!=="Unknown").length,
     periodDays,
     byDay:[...byDate].map(([date,scans])=>({date,scans})),
     byCountry:entries(countries), byCity:entries(cities), byDevice:entries(devices),
-    byEvent:entries(events), byBook:entries(books),
-    byCode:codes.map(c=>({id:c.id,name:c.name,scans:perCode.get(c.id)??0})).sort((a,b)=>b.scans-a.scans),
+    byEvent:entries(events).map(row=>({...row,eligibleScans:eligibleByEvent.get(row.name)??0})),
+    byBook:entries(books).map(row=>({...row,eligibleScans:eligibleByBook.get(row.name)??0})),
+    byCode:codes.map(c=>({id:c.id,name:c.name,scans:perCode.get(c.id)??0,eligibleScans:eligibleByCode.get(c.id)??0})).sort((a,b)=>b.scans-a.scans),
     recent:[...filtered].sort((a,b)=>b.scannedAt.localeCompare(a.scannedAt)).slice(0,100).map(s=>({...s,codeName:codeMap.get(s.codeId)!.name})),
   };
 }

@@ -143,7 +143,8 @@ test("owner-scoped scans preserve destination, UTM, count exclusions, and availa
   assert.equal(result.destination, "https://www.mastrabooks.dev/?book=both&utm_campaign=Test#claim");
   assert.equal(result.recorded, true);
   assert.equal(result.attribution.codeId, row.id);
-  assert.deepEqual(Object.keys(fixture.scans[0]).sort(), ["id", "scanned_at", "code_id", "country", "region", "city", "device"].sort());
+  assert.deepEqual(Object.keys(fixture.scans[0]).sort(), ["id", "scanned_at", "code_id", "country", "region", "city", "device", "books_attribution_eligible"].sort());
+  assert.equal(fixture.scans[0].books_attribution_eligible, false);
   const uncounted = await handlePublicScanGateway(request(row.slug, { count: false }), config);
   assert.equal((await uncounted.json()).recorded, false);
   assert.equal(fixture.scans.length, 1);
@@ -152,5 +153,34 @@ test("owner-scoped scans preserve destination, UTM, count exclusions, and availa
     const unavailable = database([{ ...row, ...change }]);
     assert.equal((await handlePublicScanGateway(request(row.slug), { ...config, db: unavailable.db })).status, 410);
     assert.deepEqual(unavailable.scans, []);
+  }
+});
+
+test("only opt-in visits to the exact Books form persist conversion eligibility", async () => {
+  const row = { ...baseRow, owner_id: ownerId };
+  const config = { keyHash: await sha256(key), ...scopes.owner };
+  for (const destination of [row.destination, "https://mastra.ai/", "http://mastrabooks.dev/", "https://mastrabooks.dev:8443/", "https://mastrabooks.dev/cards", "https://mastrabooks.dev.evil.invalid/"]) {
+    const fixture = database([{ ...row, destination }]);
+    const response = await handlePublicScanGateway(request(row.slug, { extra: { captureBooksAttribution: true } }), { ...config, db: fixture.db });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    const expected = destination === row.destination;
+    assert.equal(result.booksAttributionEligible, expected);
+    assert.equal(fixture.scans[0].books_attribution_eligible, expected);
+    assert.equal(fixture.scans[0].id, result.attribution.visitId);
+  }
+  const fixture = database([row]);
+  const uncounted = await handlePublicScanGateway(request(row.slug, { count: false, extra: { captureBooksAttribution: true } }), { ...config, db: fixture.db });
+  assert.equal((await uncounted.json()).booksAttributionEligible, false);
+  assert.equal(fixture.scans.length, 0);
+  const missing = await handlePublicScanGateway(request(row.slug, { extra: { captureBooksAttribution: "true" } }), { ...config, db: fixture.db });
+  assert.equal(missing.status, 400);
+  assert.equal(fixture.scans.length, 0);
+  for (const label of ["private\nlabel", "x".repeat(161)]) {
+    const invalidMetadata = database([{ ...row, event: label }]);
+    const response = await handlePublicScanGateway(request(row.slug, { extra: { captureBooksAttribution: true } }), { ...config, db: invalidMetadata.db });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).booksAttributionEligible, false);
+    assert.equal(invalidMetadata.scans[0].books_attribution_eligible, false);
   }
 });

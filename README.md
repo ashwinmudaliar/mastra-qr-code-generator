@@ -15,7 +15,7 @@ Studio runs on Next.js, Supabase Postgres and Vercel. The separate `scanner/` se
 - PNG, SVG, and PDF downloads using the saved tracking link, plus print-at-home sticker sheets for 3″ square labels (six per US Letter sheet, PLS451 / Avery 94101 layout) with an alignment test page.
 - Event, book, placement, and UTM labels; bulk creation of up to 25 codes.
 - Codes grouped by event, and Results that compare scans and book requests by event, code, or book, with daily scans, approximate scan locations, shipping destinations, and CSV exports.
-- Private Books attribution preview: signed QR visits connect to test book requests and simulated shipment/delivery results. Books production remains unchanged; no real books or emails are sent in this flow.
+- Books attribution: signed live QR visits connect to captured book orders and their shipment/delivery results. A separate protected preview supports isolated simulated requests. Production requires the explicit configuration and release sequence in [Books attribution](docs/FULFILLMENT.md).
 
 A scan is a tracking-link visit, not a unique person or fulfilled order. Location is approximate. Use separate codes for reliable event attribution. Existing printed static QR codes do not automatically acquire tracking, and exports containing a protected preview address cannot acquire the permanent domain later.
 

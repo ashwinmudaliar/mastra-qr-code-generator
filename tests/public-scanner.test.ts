@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
+import { createHmac } from "node:crypto";
 import { handleScan, SUPABASE_PROJECT_ORIGIN, type ScannerDependencies } from "../scanner/lib/handler";
 
 const key = "unit-test-public-scan-bearer-not-a-live-secret-123456789";
@@ -8,6 +9,8 @@ const origin = "https://qr.mastrabooks.dev";
 const slug = "abc123def456";
 const destination = "https://www.mastrabooks.dev/?book=both&utm_campaign=example#claim";
 const env = { SUPABASE_URL: SUPABASE_PROJECT_ORIGIN, QR_PUBLIC_SCAN_GATEWAY_KEY: key, VERCEL: "1" };
+const signingSecret = "unit-test-only-attribution-signing-secret-123456789";
+const liveAttribution = () => ({ v: 1, codeId: "11111111-1111-4111-8111-111111111111", visitId: "22222222-2222-4222-8222-222222222222", visitedAt: new Date().toISOString(), event: "All events", book: "Agents in Production", placement: "Back of book" });
 function request(path = `/q/${slug}`, init: RequestInit = {}) {
   return new Request(`${origin}${path}`, { ...init, headers: { "user-agent": "Mozilla/5.0 (iPhone; Mobile)", ...init.headers } });
 }
@@ -132,6 +135,81 @@ test("a real GET sends only coarse metadata to the fixed authenticated gateway",
   assert.equal(response.headers.get("cdn-cache-control"), "no-store");
   assert.equal(response.headers.get("referrer-policy"), "no-referrer");
   assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+});
+
+test("book redirects sign the durable visit on a counted GET only", async () => {
+  const attribution = liveAttribution();
+  const fixture = gateway({ destination: `${destination.replace("#claim", "")}&qr_ref=old#claim`, recorded: true, attribution, booksAttributionEligible: true });
+  const deps = { ...fixture.dependencies, env: { ...env, QR_ATTRIBUTION_SECRET: signingSecret } };
+  const result = await handleScan(request(), deps);
+  assert.equal(result.status, 302);
+  const url = new URL(result.headers.get("location")!);
+  assert.equal(url.origin, "https://www.mastrabooks.dev");
+  assert.equal(url.pathname, "/");
+  assert.equal(url.searchParams.get("book"), "both");
+  assert.equal(url.searchParams.get("utm_campaign"), "example");
+  assert.equal(url.hash, "#claim");
+  assert.equal(url.searchParams.getAll("qr_ref").length, 1);
+  const [payload, signature] = url.searchParams.get("qr_ref")!.split(".");
+  assert.deepEqual(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")), attribution);
+  assert.equal(signature, createHmac("sha256", signingSecret).update(payload).digest("base64url"));
+  assert.doesNotMatch(JSON.stringify(fixture.calls), /unit-test-only-attribution-signing-secret/);
+  assert.equal(result.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(fixture.calls[0].payload.captureBooksAttribution, true);
+
+  const ignoredRequests: RequestInit[] = [{ method: "HEAD" }, { headers: { "user-agent": "Googlebot" } }, { headers: { purpose: "prefetch" } }];
+  for (const init of ignoredRequests) {
+    const preview = await handleScan(request(undefined, init), deps);
+    assert.equal(preview.status, 302);
+    assert.equal(new URL(preview.headers.get("location")!).searchParams.has("qr_ref"), false);
+    assert.equal(fixture.calls.at(-1)?.payload.captureBooksAttribution, undefined);
+  }
+});
+
+test("invalid attribution, recording failures or disabled signing never prevent a Books redirect", async () => {
+  const attribution = liveAttribution();
+  const url = "https://mastrabooks.dev/?qr_ref=pasted&book=agents";
+  for (const [recorded, value, secret] of [
+    [true, attribution, undefined], [true, attribution, "short"], [false, attribution, signingSecret],
+    [true, null, signingSecret], [true, { ...attribution, email: "private@example.invalid" }, signingSecret],
+    [true, { ...attribution, visitId: "fake-id" }, signingSecret], [true, { ...attribution, visitedAt: "2020-01-01T12:00:00.000Z" }, signingSecret],
+    [true, { ...attribution, visitedAt: new Date(Date.now() + 120_000).toISOString() }, signingSecret],
+    [true, { ...attribution, placement: "a\nb" }, signingSecret],
+  ] as const) {
+    const fixture = gateway({ destination: url, recorded, attribution: value, booksAttributionEligible: true });
+    const result = await handleScan(request(), { ...fixture.dependencies, env: { ...env, QR_ATTRIBUTION_SECRET: secret } });
+    assert.equal(result.status, 302);
+    assert.equal(result.headers.get("location"), "https://mastrabooks.dev/?book=agents");
+  }
+});
+
+test("only the exact production Books root receives signed visit references", async () => {
+  for (const url of ["https://mastra.ai/", "https://mastrabooks.dev.evil.invalid/", "http://mastrabooks.dev/", "https://mastrabooks.dev:8443/", "https://mastrabooks.dev/cards", "https://mastrabooks.dev/agents-in-prod", "https://books-private.vercel.app/"]) {
+    const fixture = gateway({ destination: url, recorded: true, attribution: liveAttribution(), booksAttributionEligible: true });
+    const result = await handleScan(request(), { ...fixture.dependencies, env: { ...env, QR_ATTRIBUTION_SECRET: signingSecret } });
+    assert.equal(result.status, 302);
+    assert.equal(result.headers.get("location"), url);
+  }
+});
+
+test("only gateway-confirmed eligibility can be signed, and older gateway input rollback is safe", async () => {
+  const requests: Record<string, unknown>[] = [];
+  const result = await handleScan(request(), { env: { ...env, QR_ATTRIBUTION_SECRET: signingSecret }, fetch: async (_url, options) => {
+    const payload = JSON.parse(String(options?.body));
+    requests.push(payload);
+    if (requests.length === 1) {
+      assert.equal(payload.captureBooksAttribution, true);
+      return Response.json({ error: "Invalid request" }, { status: 400 });
+    }
+    assert.equal(payload.captureBooksAttribution, undefined);
+    return Response.json({ destination, recorded: true, attribution: liveAttribution() });
+  }});
+  assert.equal(requests.length, 2);
+  assert.equal(result.status, 302);
+  assert.equal(result.headers.get("location"), destination);
+  const failed = gateway({ destination, recorded: true, attribution: liveAttribution() }, 503);
+  assert.equal((await handleScan(request(), { ...failed.dependencies, env: { ...env, QR_ATTRIBUTION_SECRET: signingSecret } })).status, 503);
+  assert.equal(failed.calls.length, 1);
 });
 
 test("HEAD, bot and prefetch requests resolve without recording a visit", async () => {

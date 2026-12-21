@@ -14,7 +14,8 @@ export type GatewayVisit = { id: string; scannedAt: string };
 export type GatewayDependencies = {
   keyHash: string;
   findCode: (slug: string) => Promise<GatewayCode | null>;
-  insertScan: (codeId: string, metadata: ScanMetadata, visit: GatewayVisit) => Promise<void>;
+  insertScan: (codeId: string, metadata: ScanMetadata, visit: GatewayVisit, booksAttributionEligible?: boolean) => Promise<void>;
+  allowBooksAttribution?: boolean;
   now?: () => number;
   onRecordingError?: () => void;
 };
@@ -33,8 +34,11 @@ function equalHash(a: string, b: string): boolean {
   for (let i = 0; i < 64; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
 }
-export function parsePayload(input: unknown): { slug: string; count: boolean; metadata: ScanMetadata } | null {
-  if (!isObject(input) || !hasExactKeys(input, ["slug", "count", "metadata"]) || typeof input.slug !== "string" || !/^[A-Za-z0-9_-]{12}$/.test(input.slug) || typeof input.count !== "boolean" || !isObject(input.metadata)) return null;
+export function parsePayload(input: unknown): { slug: string; count: boolean; metadata: ScanMetadata; captureBooksAttribution?: boolean } | null {
+  if (!isObject(input) || typeof input.slug !== "string" || !/^[A-Za-z0-9_-]{12}$/.test(input.slug) || typeof input.count !== "boolean" || !isObject(input.metadata)) return null;
+  const capture = Object.prototype.hasOwnProperty.call(input, "captureBooksAttribution");
+  const keys = ["slug", "count", "metadata", ...(capture ? ["captureBooksAttribution"] : [])];
+  if (!hasExactKeys(input, keys) || (capture && typeof input.captureBooksAttribution !== "boolean")) return null;
   const metadata = input.metadata;
   if (!hasExactKeys(metadata, ["country", "region", "city", "device"])) return null;
   for (const key of ["country", "region", "city"]) {
@@ -42,7 +46,7 @@ export function parsePayload(input: unknown): { slug: string; count: boolean; me
     if (typeof value !== "string" || !value.trim() || value.length > 120 || /[\u0000-\u001f\u007f]/.test(value)) return null;
   }
   if (!["Mobile", "Tablet", "Desktop", "Other"].includes(String(metadata.device))) return null;
-  return { slug: input.slug, count: input.count, metadata: metadata as ScanMetadata };
+  return { slug: input.slug, count: input.count, metadata: metadata as ScanMetadata, ...(capture ? { captureBooksAttribution: input.captureBooksAttribution as boolean } : {}) };
 }
 export function redirectDestination(code: Pick<GatewayCode, "destination" | "utm">): string {
   if (typeof code.destination !== "string" || code.destination.length > 4096) throw new Error("Invalid destination");
@@ -56,6 +60,17 @@ export function redirectDestination(code: Pick<GatewayCode, "destination" | "utm
     }
   }
   return url.toString();
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+function booksAttributionEligible(destination: string, attribution: { codeId: string; event: string; book: string; placement: string }): boolean {
+  const url = new URL(destination);
+  if (url.protocol !== "https:" || url.port || url.pathname !== "/" ||
+      !["mastrabooks.dev", "www.mastrabooks.dev"].includes(url.hostname) || !UUID.test(attribution.codeId) ||
+      ![attribution.event, attribution.book, attribution.placement].every(label => typeof label === "string" && label.length <= 160 && !/[\u0000-\u001f\u007f]/.test(label))) return false;
+  // The signed reference uses unpadded base64url JSON, a dot and a 43-character
+  // HMAC. Exclude metadata too large to carry the 4,096-character Books token.
+  return Math.ceil(new TextEncoder().encode(JSON.stringify(attribution)).length * 4 / 3) + 44 <= 4096;
 }
 async function limitedJson(request: Request): Promise<unknown> {
   if (Number(request.headers.get("content-length")) > 4096) throw new Error("Too large");
@@ -93,17 +108,21 @@ export async function handleGateway(request: Request, dependencies: GatewayDepen
     const destination = redirectDestination(code);
     let recorded = false;
     let attribution = null;
+    let eligible = false;
     if (payload.count) {
       try {
         const visit = { id: crypto.randomUUID(), scannedAt: new Date(now).toISOString() };
-        await dependencies.insertScan(code.id, payload.metadata, visit);
-        recorded = true;
-        attribution = { v: 1, codeId: code.id, visitId: visit.id, visitedAt: visit.scannedAt,
+        const ref = { v: 1, codeId: code.id, visitId: visit.id, visitedAt: visit.scannedAt,
           event: code.event, book: code.book, placement: code.placement };
+        const capture = dependencies.allowBooksAttribution === true && payload.captureBooksAttribution === true && booksAttributionEligible(destination, ref);
+        await dependencies.insertScan(code.id, payload.metadata, visit, capture);
+        recorded = true;
+        attribution = ref;
+        eligible = capture;
       }
       catch { dependencies.onRecordingError?.(); }
     }
-    return json({ destination, recorded, attribution });
+    return json({ destination, recorded, attribution, booksAttributionEligible: eligible });
   } catch {
     return json({ error: "Scan service temporarily unavailable" }, 503);
   }

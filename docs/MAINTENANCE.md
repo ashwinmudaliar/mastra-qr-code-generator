@@ -54,6 +54,8 @@ Configure the Books gateway, signing, and reporting keys independently. QR Studi
 
 Validate an actual hosted QR→Books submission→simulated shipped/delivered→QR Analytics flow, transport replay, invalid signatures, direct unattributed requests, access denial, and exact fixture cleanup. No production test order is required or authorized by this preview workflow. This isolated Books workflow is separate from the Google-login rollout.
 
+The live conversion workflow has its own release sequence and dedicated signing/report credentials. Follow [production release](FULFILLMENT.md#production-release) for compatibility with existing scanner deployments, the additive scan eligibility migration and the verified production endpoint. Existing public QR visits remain scan history and the application reports conversion only against newly eligible visits.
+
 `node scripts/verify-books-attribution.mjs` performs that connected check. Supply the exact generated deployment origins through `QR_TEST_PREVIEW_URL` and `BOOKS_TEST_PREVIEW_URL`, and their separate automation credentials through `QR_TEST_PREVIEW_BYPASS` and `BOOKS_TEST_PREVIEW_BYPASS`. It refuses other hosts, scopes cookies/headers to the intended origin, uses fictional details, removes exact simulated Books requests and archives its QR fixture even after a failure, and writes ignored screenshots plus `outputs/books-attribution/workflow-report.json`. Never pass credentials in a URL. Its browser suppresses the optional Vercel feedback toolbar, which is unrelated to fulfillment.
 
 ## Deployment
@@ -108,9 +110,9 @@ Use a fresh signed-out request to verify public `/q/<slug>` behavior and GET/HEA
 - Verify the public scanner has only scan credentials, its gateway rejects unknown credentials and slugs outside its fixed ownership scope, root GET/HEAD redirects only to Studio, and management/auth/report paths return 404. Unsupported methods must return 405 without lookup or recording.
 - Check the active dashboard boundary: older account-free previews must block page/API/scan routes without Vercel access; the Google-login production alias must expose only sign-in/session status to signed-out visitors and deny management data. Generated Studio URLs and previews remain Vercel-protected. Verify the public gateway's deployed owner/workspace scope matches the codes.
 - Decode actual PNG/SVG/PDF and sticker-sheet exports to the permanent public origin. Scan an export from a signed-out phone using mobile data; verify the saved destination, campaign tags and one recorded visit. Check destination edits preserve the slug, pause/expiry/archive return 410, malformed/unknown/draft links return 404, and HEAD/prefetch/bots create no visits.
-- Verify a scan-recording failure still redirects, a lookup outage returns 503, and redirects remain uncached. Confirm the scanner does not rewrite Books URLs or add preview attribution. Do not submit a real Books order as a scanner check.
+- Verify a scan-recording failure still redirects, a lookup outage returns 503, and redirects remain uncached. Confirm the scanner signs only recorded, eligible visits to the exact live Books intake and preserves all destination hosts. Do not submit a real Books order as a scanner check.
 - Verify the deployed firewall rule and 429 behavior. Record monitoring ownership for redirect failures, gateway recording errors, rate-limit traffic, and database growth. Select a scan-retention policy; the app does not automatically delete old scans.
-- Use exact synthetic fixture IDs for cleanup and report any residual fixtures. Review live UI wording: the dashboard is private, scan links are public, and live fulfillment reporting is not connected.
+- Use exact synthetic fixture IDs for cleanup and report any residual fixtures. Review live UI wording for private dashboard access, public scan links, live Books reporting status and the eligible visit conversion denominator.
 
 Account login and real Books fulfillment reporting have separate release paths. These instructions and private-review results are not evidence that the public launch checks have passed.
 

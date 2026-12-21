@@ -1,6 +1,6 @@
 # Mastra QR Studio: agent instructions
 
-This repository contains a Next.js QR editor on Vercel with Supabase Postgres. Google login is a single-user path for `ashwin@mastra.ai`; older protected previews use a fixed workspace without an app account. Start with [README.md](README.md); read [docs/DESIGN.md](docs/DESIGN.md) for UI work and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) plus [docs/MAINTENANCE.md](docs/MAINTENANCE.md) for behavior or deployment changes.
+This repository contains a Next.js QR editor on Vercel with Supabase Postgres. Verified `@mastra.ai` Google accounts share one library. Older protected previews use a fixed workspace without an app account. Start with [README.md](README.md); read [docs/DESIGN.md](docs/DESIGN.md) for UI work and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) plus [docs/MAINTENANCE.md](docs/MAINTENANCE.md) for behavior or deployment changes.
 
 ## Working boundaries
 
@@ -11,7 +11,7 @@ This repository contains a Next.js QR editor on Vercel with Supabase Postgres. G
 - Preserve saved QR slugs and printed-link behavior. Destination edits must not create a new slug; changing the hosting origin cannot update printed codes.
 - Archive codes instead of permanently deleting them. Preserve code IDs, scans, and fulfillment report scope; restore to paused. Keep permanent fixture cleanup outside application/gateway endpoints and target only exact operator-created records.
 - Keep local preview bypass restricted to development + explicit flag + loopback. It must never work in production.
-- Google mode requires `QR_GOOGLE_LOGIN=1`, an exact `QR_ADMIN_EMAILS` allowlist and fixed `QR_STUDIO_ORIGIN`. Verify the Supabase user and Google identity on every management request; never trust user-editable metadata. Keep signup/password endpoints disabled in this mode. Do not add team roles or broaden access beyond the requested creator.
+- Production requires `QR_GOOGLE_LOGIN=1`, fixed `QR_STUDIO_ORIGIN` and server-only `QR_TEAM_OWNER_ID` matching the database and public scanner. Each member must use their own session. Require a confirmed email with a matching verified Google identity on the exact `mastra.ai` domain in both the app and RLS. Allow first-time Google users in Supabase and keep password and app signup endpoints disabled.
 - Hosted account-free Studio requires its explicit private flag, Vercel preview environment, generated hostname and Vercel Deployment Protection. Google mode rejects private/local bypass flags. Only the verified Google-login production alias may use app authentication instead of Vercel authentication; generated URLs and previews stay protected.
 - Public scanning is a separate `scanner/` Vercel project at `qr.mastrabooks.dev`, with GET/HEAD tracking routes and a fixed-scope public scan credential. Its root redirects to `https://mastra-qr-studio.vercel.app/`; management routes remain absent. Never copy management, service-role, Books preview, or bypass credentials into it. Public scanning or Studio login does not authorize a Books production release.
 
@@ -27,7 +27,7 @@ All QR customization must be represented in real downloads. Keep high error corr
 
 Use `npm run typecheck`, `npm test`, and `npm run build` as appropriate. Use the local HTTP verifier after route changes, RLS checks after schema changes, and desktop/mobile screen review after UI changes. Avoid rerunning unrelated checks after unchanged successful results.
 
-Keep applied migrations immutable. See [supabase/SETUP.md](supabase/SETUP.md) for Google Auth and gateway configuration. Follow the ownership rollout in Maintenance: deploy the exact workspace/owner transition scope, transfer codes atomically, then restrict public scanning to that owner and revoke the old workspace gateway verifier. Removing an environment variable alone does not revoke old deployments. Preserve IDs/slugs/history and report observed verification without claiming untested integrations.
+Keep applied migrations immutable. See [supabase/SETUP.md](supabase/SETUP.md) for Google Auth and gateway configuration. Team access preserves the existing owner, public scan scope and revoked workspace credential. See [Maintenance](docs/MAINTENANCE.md#google-login-rollout) for rollout and rollback. Removing an environment variable alone does not revoke old deployments. Preserve IDs/slugs/history and report observed verification without claiming untested integrations.
 
 The repository-scoped [maintenance skill](.agents/skills/maintain-qr-studio/SKILL.md) provides a focused workflow for recurring changes.
 

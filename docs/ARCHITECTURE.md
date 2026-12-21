@@ -6,9 +6,13 @@
 
 Vercel protection is the access boundary in this mode; the environment and hostname checks prevent accidental activation elsewhere. Vercel protection must cover every account-free Studio deployment and API. The intended reviewer is one person, but authorized Vercel members, granted users, and holders of a protection bypass share the same workspace. This is not per-user authorization within the app.
 
-**Google account management:** `QR_GOOGLE_LOGIN=1` requires the exact `QR_ADMIN_EMAILS` allowlist and fixed HTTPS `QR_STUDIO_ORIGIN`; the intended deployment allows only `ashwin@mastra.ai` at `https://mastra-qr-studio.vercel.app`. It rejects local/private bypass flags and missing or invalid configuration. Every management request validates the cookie session with `auth.getUser()`, then requires a confirmed allowlisted email and a server-established Google identity. Queries use that user's session and filter by owner; Postgres RLS independently enforces ownership. User-editable metadata is never authorization.
+**Google sign-in.** Each team member uses a separate Supabase session. Every management request calls `auth.getUser()` and requires a confirmed address on the exact `mastra.ai` domain that matches a verified Google identity. Editable profile data cannot grant access. Google mode requires a fixed HTTPS `QR_STUDIO_ORIGIN` and rejects local and private bypass flags.
 
-`POST /api/auth/google` begins the PKCE flow only from the fixed dashboard origin. The callback exchanges the code and rechecks authorization before opening Codes; redirects use fixed paths and ignore caller-supplied return destinations. An unauthorized callback signs out locally. Server-managed session cookies are HTTP-only, Secure and SameSite=Lax. Google mode has one sign-in button and disables password/signup endpoints; logout is a same-origin POST. There are no teams or shared ownership. The source configuration alone does not establish a completed hosted login rollout.
+The app scopes codes and Results to the server-only `QR_TEAM_OWNER_ID` while querying as the signed-in member. Postgres RLS independently checks the Google identity and resolves the owner from `qr_studio_private.team_library`. That owner also scopes the public scanner. New codes use the same owner as existing ones, so adding teammates requires no changes to codes, scans or printed links.
+
+Without `QR_TEAM_OWNER_ID`, Google mode requires an exact `QR_ADMIN_EMAILS` allowlist. Per-owner database access requires an empty team configuration. See [rollback](MAINTENANCE.md#failure-and-rollback) before switching modes.
+
+`POST /api/auth/google` begins the PKCE flow only from the fixed dashboard origin. The callback exchanges the code and rechecks authorization before opening Codes; redirects use fixed paths and ignore caller-supplied return destinations. An unauthorized callback signs out locally. Server-managed session cookies are HTTP-only, Secure and SameSite=Lax. Supabase creates an Auth user on the first Google sign-in. Studio disables its password and signup endpoints. Logout is a same-origin POST.
 
 **Public scanning:** `scanner/` is an independent Vercel project, `mastra-qr-scanner`, with no Studio bundle or management routes. It serves GET/HEAD `/q/<12-character-slug>` at `https://qr.mastrabooks.dev`. GET/HEAD `/` redirects to the fixed Studio address; other paths return 404 and unsupported methods return 405. Its only database access is `public-scan-gateway`, authenticated with a separate bearer and bound to a fixed workspace or owner in deployed configuration. It validates the slug, classifies the visit, and receives a destination after gateway availability checks and optional scan recording. Responses use `302`, `Cache-Control: private, no-store, max-age=0`, and `Referrer-Policy: no-referrer`. Editing a destination preserves the slug.
 
@@ -26,11 +30,12 @@ Archival retains the code row and all scan references. `DELETE /api/codes/:id` a
 
 | Table | Purpose | Access |
 | --- | --- | --- |
+| `qr_studio_private.team_library` | Shared owner configured once by an administrator | Private lookup for RLS, no browser access |
 | `qr_studio_workspaces` | Persistent private workspace identity | Server-managed; no anonymous or ordinary authenticated access |
-| `qr_studio_codes` | Owner or private workspace, random 12-character slug, destination, labels, status/expiry, design, UTMs, timestamps | Account owners use RLS; the workspace gateway filters by its fixed workspace |
-| `qr_studio_scans` | Code reference, UTC timestamp, country/region/city, coarse device | Account owners read through their codes; workspace gateway reads its codes' scans; scan gateway inserts |
+| `qr_studio_codes` | Owner or private workspace, random 12-character slug, destination, labels, status/expiry, design, UTMs, timestamps | Members use library-scoped RLS. The private gateway filters by workspace. |
+| `qr_studio_scans` | Code reference, UTC timestamp, country/region/city, coarse device | Members read through library codes. The workspace gateway reads its own scans. The scan gateway records visits. |
 
-Every code has exactly one ownership scope: `owner_id` references an Auth user, or `private_workspace_id` references a private workspace. A database constraint rejects both-set and neither-set rows. Existing owner RLS stays in place, so private-workspace rows remain inaccessible through anonymous or ordinary authenticated Data API requests. Gateway service credentials bypass RLS; their explicit ownership filters are therefore essential. The Google-login ownership transfer updates these two columns atomically without changing code IDs, slugs, or scan references; see [maintenance](MAINTENANCE.md#google-login-rollout).
+Every code has exactly one ownership scope: `owner_id` references an Auth user, or `private_workspace_id` references a private workspace. A database constraint rejects both-set and neither-set rows. RLS hides private workspace rows from both anonymous and authenticated Data API clients. Gateway service credentials bypass RLS, so the gateways must enforce their own ownership filters.
 
 Logos are decoded and re-encoded as small raster data URLs inside the design JSON; there is no separate file bucket. Input accepts PNG/JPEG/WebP up to 2 MB, normalizes to a maximum 256 px dimension, and rejects active SVG content.
 
@@ -65,11 +70,11 @@ The initial schema is versioned under `supabase/migrations/`. `supabase/schema.s
 | Visit classification and reports | `lib/server/analytics.ts`, `app/api/analytics/route.ts` |
 | Public scan path | `scanner/`, `supabase/functions/public-scan-gateway/` |
 | Protected preview scan path | `app/q/[slug]/route.ts`, `supabase/functions/scan-gateway/` |
-| Auth | `lib/supabase/`, `app/api/auth/`, `app/auth/callback/route.ts` |
+| Auth | `lib/server/google-auth.ts`, `lib/supabase/`, `app/api/auth/`, `app/auth/callback/route.ts` |
 | Local-only storage | `lib/server/local-store.ts` |
 
 Client/server contracts live in `lib/types.ts`. The database uses snake_case columns; repository conversion exposes camelCase API fields. Keep partial-update validation and owner/workspace filtering when changing the contracts. Local review remains a distinct development + explicit flag + loopback-only file store; it never becomes hosted persistence.
 
 ## Boundaries
 
-This is a Mastra event/book QR workspace, not a complete commercial QR SaaS clone. It has no billing, team roles/shared ownership, SSO provisioning, precise GPS, unique-visitor tracking, production fulfillment reporting, or dynamic file/vCard/Wi-Fi content. The Books connection currently uses isolated test requests and explicit simulated fulfillment. Do not imply capabilities or production evidence that have not been activated and verified.
+This is a Mastra event/book QR workspace, not a complete commercial QR SaaS clone. It has no billing, team roles, SSO provisioning, precise GPS, unique-visitor tracking, production fulfillment reporting, or dynamic file/vCard/Wi-Fi content. The Books connection currently uses isolated test requests and explicit simulated fulfillment. Do not imply capabilities or production evidence that have not been activated and verified.

@@ -14,7 +14,7 @@ export async function POST(request: Request) {
       options: {
         redirectTo: new URL("/auth/callback", config.origin).toString(),
         skipBrowserRedirect: true,
-        queryParams: { prompt: "select_account" },
+        queryParams: { prompt: "select_account", ...(config.teamOwnerId ? { hd: "mastra.ai" } : {}) },
       },
     });
     if (error || !data.url) throw new ApiError(503, "Could not start Google sign-in. Please try again.");

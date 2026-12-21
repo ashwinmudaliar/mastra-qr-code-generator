@@ -1,19 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { SupabaseClient, User } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient, type User } from "@supabase/supabase-js";
 import { assertGoogleRequestOrigin, assertGoogleUser, completeGoogleLogin, googleLoginConfig } from "../lib/server/google-auth";
 import { POST as passwordLogin } from "../app/api/auth/login/route";
 import { POST as passwordSignup } from "../app/api/auth/signup/route";
 import { POST as googleStart } from "../app/api/auth/google/route";
 import { POST as logout } from "../app/api/auth/logout/route";
-import { getContext } from "../lib/server/context";
+import { authenticatedContext, getContext } from "../lib/server/context";
+import { archiveCode, createCode, getScans, listCodes, restoreCode, updateCode } from "../lib/server/repository";
+import { codeInputSchema } from "../lib/server/validation";
 
 const env = { QR_GOOGLE_LOGIN: "1", QR_ADMIN_EMAILS: "ashwin@mastra.ai", QR_STUDIO_ORIGIN: "https://studio.example.com" };
 const config = googleLoginConfig(env);
 const allowed = {
   id: "owner", email: "ashwin@mastra.ai", email_confirmed_at: "2026-11-19T00:00:00Z",
-  identities: [{ provider: "google" }], app_metadata: {}, user_metadata: {},
-} as User;
+  identities: [{ provider: "google", identity_data: { email: "ashwin@mastra.ai", email_verified: true } }], app_metadata: {}, user_metadata: {},
+} as unknown as User;
 
 test("Google access fails closed without an exact email list and a fixed HTTPS root", () => {
   for (const patch of [
@@ -24,6 +26,76 @@ test("Google access fails closed without an exact email list and a fixed HTTPS r
     { QR_STUDIO_ORIGIN: "https://studio.example.com:444" }, { QR_PRIVATE_PREVIEW: "1" }, { QR_LOCAL_PREVIEW: "1" },
   ]) assert.throws(() => googleLoginConfig({ ...env, ...patch }), { status: 503 });
   assert.deepEqual(googleLoginConfig({ ...env, QR_ADMIN_EMAILS: " ASHWIN@MASTRA.AI " }), config);
+});
+
+const teamOwnerId = "00000000-0000-4000-8000-000000000001";
+const team = googleLoginConfig({ ...env, QR_TEAM_OWNER_ID: teamOwnerId });
+function member(email: string, identityEmail = email, verified = true): User {
+  return { ...allowed, id: "member", email, identities: [{
+    ...allowed.identities![0], identity_data: { email: identityEmail, email_verified: verified },
+  }] };
+}
+
+test("team mode admits verified Mastra Google identities independently of the legacy email list", () => {
+  assert.equal(team.teamOwnerId, teamOwnerId);
+  assert.doesNotThrow(() => assertGoogleUser(allowed, team));
+  assert.doesNotThrow(() => assertGoogleUser(member("Editor@Mastra.ai", "editor@mastra.ai"), team));
+  assert.throws(() => assertGoogleUser(member("editor@mastra.ai"), config), { status: 403 });
+  for (const id of ["", " ", "*", "mastra.ai", "abc", teamOwnerId + "/"]) {
+    assert.throws(() => googleLoginConfig({ ...env, QR_TEAM_OWNER_ID: id }), { status: 503 });
+  }
+});
+
+test("team mode rejects lookalikes, unverified or mismatched emails and editable claims", () => {
+  const user = member("editor@mastra.ai");
+  for (const invalid of [
+    ...["editor@gmail.com", "editor@sub.mastra.ai", "editor@mastra.ai.example", "editor@evilastra.ai",
+      "editor@@mastra.ai", "@mastra.ai"].map(email => member(email)),
+    member(user.email!, "editor@example.com"), member(user.email!, user.email!, false),
+    { ...user, email_confirmed_at: undefined },
+    { ...user, identities: [{ ...user.identities![0], provider: "email" }] },
+    { ...user, identities: [], user_metadata: { provider: "google", email: user.email, email_verified: true } },
+  ]) assert.throws(() => assertGoogleUser(invalid, team), { status: 403 });
+});
+
+test("team callback accepts a new verified member and signs outsiders out", async () => {
+  const request = new Request(team.origin + "/auth/callback?code=valid");
+  const { auth } = authDouble(member("editor@mastra.ai"));
+  assert.equal((await completeGoogleLogin(request, auth, team)).headers.get("location"), team.origin + "/");
+  const outsider = authDouble(member("editor@example.org"));
+  assert.equal((await completeGoogleLogin(request, outsider.auth, team)).headers.get("location"), team.origin + "/?auth=denied");
+  assert.deepEqual(outsider.calls.at(-1), ["signOut", { scope: "local" }]);
+});
+
+test("a teammate keeps their identity while every management request targets the shared library", async () => {
+  const scopes: string[] = [];
+  let row: Record<string, unknown> = {};
+  const db = createClient("https://example.invalid", "fake", {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: async (url, init) => {
+      const { searchParams, pathname } = new URL(String(url));
+      if (init?.method === "POST") {
+        row = JSON.parse(String(init.body));
+        scopes.push(row.owner_id as string);
+        return Response.json(row);
+      }
+      const scans = pathname.endsWith("qr_studio_scans");
+      const filter = searchParams.get(scans ? "qr_studio_codes.owner_id" : "owner_id");
+      scopes.push(filter?.replace(/^eq[.]/, "") ?? "missing");
+      return Response.json(scans ? [] : [row]);
+    } },
+  });
+  const ctx = authenticatedContext(db, member("editor@mastra.ai"), team);
+  assert.deepEqual(ctx.user, { id: "member", email: "editor@mastra.ai" });
+  assert.throws(() => authenticatedContext(db, member("outsider@example.org"), team), { status: 403 });
+  const code = await createCode(ctx, codeInputSchema.parse({ name: "Test", destination: "https://example.org" }));
+  const codes = await listCodes(ctx);
+  assert.equal(codes[0].id, code.id);
+  await updateCode(ctx, code.id, { name: "Edited" });
+  await getScans(ctx, codes, 30);
+  await archiveCode(ctx, code.id);
+  await restoreCode(ctx, code.id);
+  assert.deepEqual(scopes, Array(6).fill(teamOwnerId));
 });
 
 test("OAuth start requires the fixed request origin and browser Origin, without trusting forwarded headers", () => {

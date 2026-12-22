@@ -441,7 +441,7 @@ export default function Studio() {
               <button type="button" className="btn small" disabled={busy || !readyToDownload} onClick={() => editing && setStickerTarget(editing)}>Sticker sheet…</button>
             </div>
             {editing && hasUnsavedChanges && <p className="help">Save your changes to download.</p>}
-            {editing && <div className="art-stats"><span>{formatNumber(editing.scans)} scan{editing.scans === 1 ? "" : "s"}</span><button type="button" className="text-button" disabled={busy} onClick={() => viewResults(editing)}>Results →</button></div>}
+            {editing && <div className="art-stats"><span>{formatNumber(editing.scans)} scan{editing.scans === 1 ? "" : "s"}{!!editing.historicalScans && <span className="row-detail">{formatNumber(editing.historicalScans)} imported</span>}</span><button type="button" className="text-button" disabled={busy} onClick={() => viewResults(editing)}>Results →</button></div>}
           </aside>
         </div>
 

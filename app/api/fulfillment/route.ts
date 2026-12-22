@@ -9,7 +9,7 @@ export const runtime = "nodejs";
 export async function GET(request: Request) {
   try {
     const context = await getContext(request);
-    const filters = fulfillmentFilters(new URL(request.url), await listCodes(context), new Date(), liveReportMode(context.mode));
+    const filters = fulfillmentFilters(new URL(request.url), await listCodes(context,false), new Date(), liveReportMode(context.mode));
     return json(await fetchFulfillment(context.mode, filters));
   } catch (error) { return apiError(error); }
 }

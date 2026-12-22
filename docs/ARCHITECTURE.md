@@ -34,6 +34,7 @@ Archival retains the code row and all scan references. `DELETE /api/codes/:id` a
 | `qr_studio_workspaces` | Persistent private workspace identity | Server-managed; no anonymous or ordinary authenticated access |
 | `qr_studio_codes` | Owner or private workspace, random 12-character slug, destination, labels, status/expiry, design, UTMs, timestamps | Members use library-scoped RLS. The private gateway filters by workspace. |
 | `qr_studio_scans` | Code reference, UTC timestamp, country/region/city, coarse device | Members read through library codes. The workspace gateway reads its own scans. The scan gateway records visits. |
+| `qr_studio_historical_scan_days` | External provider reference, source date, total and optional unique count, independent country/city/OS distributions | Members read through library codes; imports are service-only. |
 
 Every code has exactly one ownership scope: `owner_id` references an Auth user, or `private_workspace_id` references a private workspace. A database constraint rejects both-set and neither-set rows. RLS hides private workspace rows from both anonymous and authenticated Data API clients. Gateway service credentials bypass RLS, so the gateways must enforce their own ownership filters.
 
@@ -46,7 +47,7 @@ The initial schema is versioned under `supabase/migrations/`. `supabase/schema.s
 - Each GET to a tracking link can count once. Known bots, prefetches, and HEAD requests are excluded; detection is best effort.
 - No raw IP address, full user-agent string, visitor cookie, or unique-person identifier is stored.
 - Vercel-supplied network geography is used only in Vercel runtime. Missing fields become `Unknown`; local review does not manufacture geography.
-- Reports aggregate in UTC, group by event/book/code and coarse location/device, and expose the latest 100 visits. Exact daily counts accompany the chart. CSV exports of recent visits are not complete event-history exports.
+- Native reports aggregate in UTC, group by event/book/code and coarse location/device, and expose the latest 100 recorded visits. Imported external daily counts contribute to totals and the corresponding code/event/book and date groups. They preserve the provider’s reported dates (timezone may be unknown) and independently reported geography and operating-system distributions. Partial dimension coverage remains visible. Device and recent-visit data include native visits only. Imported counts are ineligible for fulfillment conversion rates. CSV exports of recent visits are not complete event-history exports.
 - Event/book/placement labels identify the code's campaign. Location cannot establish which booth or event a person attended.
 - UTM parameters preserve other query parameters and URL fragments. Fulfillment conversion reporting requires an integration with the destination site.
 - The protected Books preview integration, when public-link mode is disabled, adds a signed reference only for a recorded visit to the standard Books root intake. Separate partner/card/Agents in Prod routes are excluded. Saved destinations and slugs stay unchanged; a configured private preview rewrites the Books root destination to the protected test portal. See [Books attribution](FULFILLMENT.md).

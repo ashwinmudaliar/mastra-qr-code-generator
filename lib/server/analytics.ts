@@ -1,4 +1,5 @@
-import type { Analytics, QRCodeRecord, ScanRecord, UTMSettings, DeviceType } from "../types";
+import type { Analytics, QRCodeRecord, ScanRecord, UTMSettings, DeviceType, HistoricalScanDay, HistoricalScanSource } from "../types";
+import { sumScanCounts } from "./historical-scans";
 
 export function destinationWithUTM(destination: string, utm: UTMSettings): string {
   const url = new URL(destination);
@@ -34,7 +35,7 @@ export function scanMetadata(request: Request, vercel = process.env.VERCEL === "
     device: deviceFromUserAgent(request.headers.get("user-agent") ?? ""),
   };
 }
-export function aggregateAnalytics(codes: QRCodeRecord[], scans: ScanRecord[], periodDays: number, now = new Date()): Analytics {
+export function aggregateAnalytics(codes: QRCodeRecord[], scans: ScanRecord[], periodDays: number, now = new Date(), historicalDays: HistoricalScanDay[] = []): Analytics {
   const byDate = new Map<string, number>();
   const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
   start.setUTCDate(start.getUTCDate() - periodDays + 1);
@@ -50,6 +51,12 @@ export function aggregateAnalytics(codes: QRCodeRecord[], scans: ScanRecord[], p
   const eligibleByCode = new Map<string,number>();
   const eligibleByEvent = new Map<string,number>();
   const eligibleByBook = new Map<string,number>();
+  const historicalByDate = new Map<string,number>();
+  const historicalByCode = new Map<string,number>();
+  const historicalByEvent = new Map<string,number>();
+  const historicalByBook = new Map<string,number>();
+  const operatingSystems = new Map<string,number>();
+  const historicalSources = new Map<HistoricalScanDay["source"], HistoricalScanSource>();
   let eligibleScans = 0;
   for(const scan of filtered) {
     const date = scan.scannedAt.slice(0,10);
@@ -71,17 +78,51 @@ export function aggregateAnalytics(codes: QRCodeRecord[], scans: ScanRecord[], p
       eligibleByBook.set(book, (eligibleByBook.get(book) ?? 0) + 1);
     }
   }
+  let historicalScans = 0;
+  const increment = (map: Map<string,number>, key: string, scans: number) => map.set(key,(map.get(key)??0)+scans);
+  // Each provider row is a source-reported day, with independent marginal
+  // dimensions. Never infer an individual visit, device, city-country pairing,
+  // timestamp or conversion eligibility from those distributions.
+  for (const row of historicalDays) {
+    const code = codeMap.get(row.codeId);
+    if (!code || !byDate.has(row.sourceDate)) continue;
+    historicalScans += row.scans;
+    const event = code.event || "No event label";
+    const book = code.book || "No book label";
+    increment(byDate,row.sourceDate,row.scans);
+    increment(perCode,row.codeId,row.scans);
+    increment(events,event,row.scans);
+    increment(books,book,row.scans);
+    increment(historicalByDate,row.sourceDate,row.scans);
+    increment(historicalByCode,row.codeId,row.scans);
+    increment(historicalByEvent,event,row.scans);
+    increment(historicalByBook,book,row.scans);
+    for (const count of row.countryCounts) increment(countries,count.name,count.scans);
+    for (const count of row.cityCounts) increment(cities,count.name,count.scans);
+    for (const count of row.operatingSystemCounts) increment(operatingSystems,count.name,count.scans);
+
+    const summary = historicalSources.get(row.source) ?? { source: row.source, name: "QR Code Generator PRO", scans: 0,
+      countryScans: 0, cityScans: 0, operatingSystemScans: 0, firstSourceDate: row.sourceDate, lastSourceDate: row.sourceDate };
+    summary.scans += row.scans;
+    summary.countryScans += sumScanCounts(row.countryCounts);
+    summary.cityScans += sumScanCounts(row.cityCounts);
+    summary.operatingSystemScans += sumScanCounts(row.operatingSystemCounts);
+    if (row.sourceDate < summary.firstSourceDate) summary.firstSourceDate = row.sourceDate;
+    if (row.sourceDate > summary.lastSourceDate) summary.lastSourceDate = row.sourceDate;
+    historicalSources.set(row.source, summary);
+  }
   const entries = (map:Map<string,number>)=>[...map].map(([name,scans])=>({name,scans})).sort((a,b)=>b.scans-a.scans);
   return {
-    totalScans:filtered.length, eligibleScans,
+    totalScans:filtered.length+historicalScans, eligibleScans, historicalScans, historicalSources:[...historicalSources.values()],
     activeCodes:codes.filter(c=>isAvailable(c,now.getTime())).length,
     countries:[...countries.keys()].filter(c=>c!=="Unknown").length,
     periodDays,
-    byDay:[...byDate].map(([date,scans])=>({date,scans})),
+    byDay:[...byDate].map(([date,scans])=>({date,scans,historicalScans:historicalByDate.get(date)??0})),
     byCountry:entries(countries), byCity:entries(cities), byDevice:entries(devices),
-    byEvent:entries(events).map(row=>({...row,eligibleScans:eligibleByEvent.get(row.name)??0})),
-    byBook:entries(books).map(row=>({...row,eligibleScans:eligibleByBook.get(row.name)??0})),
-    byCode:codes.map(c=>({id:c.id,name:c.name,scans:perCode.get(c.id)??0,eligibleScans:eligibleByCode.get(c.id)??0})).sort((a,b)=>b.scans-a.scans),
+    byOperatingSystem:entries(operatingSystems),
+    byEvent:entries(events).map(row=>({...row,eligibleScans:eligibleByEvent.get(row.name)??0,historicalScans:historicalByEvent.get(row.name)??0})),
+    byBook:entries(books).map(row=>({...row,eligibleScans:eligibleByBook.get(row.name)??0,historicalScans:historicalByBook.get(row.name)??0})),
+    byCode:codes.map(c=>({id:c.id,name:c.name,scans:perCode.get(c.id)??0,eligibleScans:eligibleByCode.get(c.id)??0,historicalScans:historicalByCode.get(c.id)??0})).sort((a,b)=>b.scans-a.scans),
     recent:[...filtered].sort((a,b)=>b.scannedAt.localeCompare(a.scannedAt)).slice(0,100).map(s=>({...s,codeName:codeMap.get(s.codeId)!.name})),
   };
 }

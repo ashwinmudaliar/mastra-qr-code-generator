@@ -104,6 +104,7 @@ export function CodesList({ codes, origin, loading, busy, search, onSearch, filt
                 <td className="code-cell">
                   {code.archivedAt ? <span className="code-name">{code.name}</span> : <button type="button" className="code-name" disabled={busy} onClick={() => actions.edit(code)}>{code.name}</button>}
                   <span className="code-sub">{[code.placement, code.book].filter(Boolean).join(" · ") || "No placement"}</span>
+                  {!!code.historicalScans && <span className="code-sub">{formatNumber(code.historicalScans)} imported scan{code.historicalScans === 1 ? "" : "s"}</span>}
                 </td>
                 <td className="dest-cell" data-label="Destination"><span title={code.destination}>{destinationLabel(code.destination)}</span></td>
                 <td className="num" data-label="Scans">{formatNumber(code.scans)}</td>
@@ -124,7 +125,7 @@ export function CodesList({ codes, origin, loading, busy, search, onSearch, filt
         </section>)}
         <div className="table-foot">
           <p className="help">Scans are all-time.{showRequests ? " Requests count visits from the last 12 months." : ""}</p>
-          <button type="button" className="btn ghost" onClick={() => downloadCSV("mastra-qr-codes.csv", [["Name", "Code type", "Event", "Book", "Placement", "Status", "Scans", ...(showRequests ? ["Requests (12 months)"] : []), "Tracking link", "Existing printed link", "Destination"], ...visible.map(code => [code.name, codeKindOf(code), code.event, code.book, code.placement, statusOf(code).label, code.scans, ...(showRequests ? [requests.get(code.id) ?? 0] : []), trackingLink(origin, code.slug), code.legacyPrintedUrl, code.destination])])}><Icon name="download" />Export CSV</button>
+          <button type="button" className="btn ghost" onClick={() => downloadCSV("mastra-qr-codes.csv", [["Name", "Code type", "Event", "Book", "Placement", "Status", "Scans", "Imported scans", ...(showRequests ? ["Requests (12 months)"] : []), "Tracking link", "Existing printed link", "Destination"], ...visible.map(code => [code.name, codeKindOf(code), code.event, code.book, code.placement, statusOf(code).label, code.scans, code.historicalScans ?? 0, ...(showRequests ? [requests.get(code.id) ?? 0] : []), trackingLink(origin, code.slug), code.legacyPrintedUrl, code.destination])])}><Icon name="download" />Export CSV</button>
         </div>
       </>}
   </div>;

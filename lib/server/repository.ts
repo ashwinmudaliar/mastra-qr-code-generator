@@ -1,11 +1,12 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import type { QRCodeInput, QRCodeRecord, ScanRecord } from "../types";
+import type { HistoricalScanDay, QRCodeInput, QRCodeRecord, ScanRecord } from "../types";
 import { codeKindOf } from "../code-kind";
 import type { RequestContext } from "./context";
 import { localTransaction } from "./local-store";
 import { ApiError } from "./validation";
 import { createScanClient } from "../supabase/server";
 import { workspaceRequest } from "./private-preview";
+import { parseHistoricalScanDay } from "./historical-scans";
 
 type Row = Record<string, any>;
 function fromRow(row:Row):QRCodeRecord {
@@ -15,7 +16,33 @@ function toRow(input:Partial<QRCodeInput>) {
   const row:Row={...input}; if("codeKind" in row) {row.code_kind=row.codeKind;delete row.codeKind;} if("legacyPrintedUrl" in row) {row.legacy_printed_url=row.legacyPrintedUrl;delete row.legacyPrintedUrl;} if("expiresAt" in row) {row.expires_at=row.expiresAt;delete row.expiresAt;} return row;
 }
 function check(error:{message:string;code?:string}|null) { if(error) throw new Error(`Database request failed (${error.code??"unknown"}): ${error.message}`); }
-export async function listCodes(ctx:RequestContext):Promise<QRCodeRecord[]> {
+
+async function withHistoricalCounts(ctx: Extract<RequestContext, {mode:"supabase"}>, codes: QRCodeRecord[]): Promise<QRCodeRecord[]> {
+  if (!codes.length) return codes;
+  const ids = new Set(codes.map(code => code.id));
+  const counts = new Map<string, number>();
+  for (let offset = 0; ; offset += 1000) {
+    let query = ctx.db.from("qr_studio_historical_scan_days")
+      .select("code_id,scan_count,qr_studio_codes!inner(owner_id)")
+      .eq("qr_studio_codes.owner_id", ctx.libraryOwnerId)
+      .order("code_id").order("source").order("source_ref").order("source_date").range(offset, offset + 999);
+    if (ids.size === 1) query = query.eq("code_id", codes[0].id);
+    const { data, error } = await query;
+    check(error);
+    for (const row of data ?? []) {
+      if (!ids.has(row.code_id)) continue;
+      if (!Number.isSafeInteger(row.scan_count) || row.scan_count <= 0) throw new Error("Historical scan count is invalid.");
+      counts.set(row.code_id, (counts.get(row.code_id) ?? 0) + row.scan_count);
+    }
+    if (!data || data.length < 1000) break;
+  }
+  return codes.map(code => {
+    const historicalScans = counts.get(code.id) ?? 0;
+    return { ...code, historicalScans, scans: code.scans + historicalScans };
+  });
+}
+
+export async function listCodes(ctx:RequestContext, includeHistoricalCounts = true):Promise<QRCodeRecord[]> {
   // Archived identities stay in this authorized list so every report keeps its history.
   if(ctx.mode==="local") return localTransaction(data=>data.codes.filter(c=>c.ownerId===ctx.user.id).map(({ownerId,...c})=>({...c,archivedAt:c.archivedAt??null,scans:data.scans.filter(s=>s.codeId===c.id).length})).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)));
   const result:QRCodeRecord[]=[];
@@ -28,7 +55,7 @@ export async function listCodes(ctx:RequestContext):Promise<QRCodeRecord[]> {
     check(error);result.push(...(data??[]).map(fromRow));
     if(!data||data.length<1000)break;
   }
-  return result;
+  return ctx.mode === "supabase" && includeHistoricalCounts ? withHistoricalCounts(ctx, result) : result;
 }
 export async function createCode(ctx:RequestContext,input:QRCodeInput):Promise<QRCodeRecord> {
   const now=new Date().toISOString(); const code:QRCodeRecord={...input,id:randomUUID(),slug:randomBytes(9).toString("base64url"),archivedAt:null,createdAt:now,updatedAt:now,scans:0};
@@ -48,11 +75,11 @@ export async function updateCode(ctx:RequestContext,id:string,input:Partial<QRCo
     if(existing.archivedAt)throw new ApiError(409,"Restore this archived code before editing it.");
     throw new ApiError(409,"This code changed. Refresh and try again.");
   }
-  return fromRow(data);
+  return (await withHistoricalCounts(ctx, [fromRow(data)]))[0];
 }
 async function ownedCode(ctx:Extract<RequestContext, {mode:"supabase"}>,id:string):Promise<QRCodeRecord> {
   const {data,error}=await ctx.db.from("qr_studio_codes").select("*, scans:qr_studio_scans(count)").eq("id",id).eq("owner_id",ctx.libraryOwnerId).maybeSingle();
-  check(error);if(!data)throw new ApiError(404,"This code was not found.");return fromRow(data);
+  check(error);if(!data)throw new ApiError(404,"This code was not found.");return (await withHistoricalCounts(ctx, [fromRow(data)]))[0];
 }
 async function setArchived(ctx:RequestContext,id:string,archive:boolean):Promise<QRCodeRecord> {
   if(!/^[0-9a-f-]{36}$/i.test(id))throw new ApiError(404,"This code was not found.");
@@ -71,10 +98,36 @@ async function setArchived(ctx:RequestContext,id:string,archive:boolean):Promise
   let query=ctx.db.from("qr_studio_codes").update({archived_at:archive?now:null,status:"paused",updated_at:now}).eq("id",id).eq("owner_id",ctx.libraryOwnerId);
   query=archive?query.is("archived_at",null):query.not("archived_at","is",null);
   const {data,error}=await query.select("*, scans:qr_studio_scans(count)").maybeSingle();
-  check(error);return data?fromRow(data):ownedCode(ctx,id);
+  check(error);return data?(await withHistoricalCounts(ctx, [fromRow(data)]))[0]:ownedCode(ctx,id);
 }
 export const archiveCode=(ctx:RequestContext,id:string)=>setArchived(ctx,id,true);
 export const restoreCode=(ctx:RequestContext,id:string)=>setArchived(ctx,id,false);
+
+export async function getHistoricalScanDays(ctx: RequestContext, codes: QRCodeRecord[], days: number, to = new Date()): Promise<HistoricalScanDay[]> {
+  if (ctx.mode !== "supabase" || !codes.length) return [];
+  const ids = new Set(codes.map(code => code.id));
+  const since = new Date(to);
+  since.setUTCHours(0, 0, 0, 0);
+  since.setUTCDate(since.getUTCDate() - days + 1);
+  // External buckets have source-reported dates. No timestamp or timezone is
+  // invented, so a selected date includes its reported imported counts.
+  const first = since.toISOString().slice(0, 10);
+  const last = to.toISOString().slice(0, 10);
+  const result: HistoricalScanDay[] = [];
+  for (let offset = 0; ; offset += 1000) {
+    let query = ctx.db.from("qr_studio_historical_scan_days")
+      .select("code_id,source,source_ref,source_date,scan_count,unique_scan_count,country_counts,city_counts,operating_system_counts,qr_studio_codes!inner(owner_id)")
+      .eq("qr_studio_codes.owner_id", ctx.libraryOwnerId).gte("source_date", first).lte("source_date", last)
+      .order("source_date").order("code_id").order("source").order("source_ref").range(offset, offset + 999);
+    if (ids.size === 1) query = query.eq("code_id", codes[0].id);
+    const { data, error } = await query;
+    check(error);
+    for (const row of data ?? []) if (ids.has(row.code_id)) result.push(parseHistoricalScanDay(row));
+    if (!data || data.length < 1000) break;
+  }
+  return result;
+}
+
 export async function getScans(ctx:RequestContext,codes:QRCodeRecord[],days:number,to=new Date()):Promise<ScanRecord[]> {
   const ids=codes.map(c=>c.id);if(!ids.length)return[];
   const since=new Date(to);since.setUTCHours(0,0,0,0);since.setUTCDate(since.getUTCDate()-days+1);

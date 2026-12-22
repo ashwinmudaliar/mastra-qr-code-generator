@@ -116,6 +116,10 @@ Use a fresh signed-out request to verify public `/q/<slug>` behavior and GET/HEA
 
 Account login and real Books fulfillment reporting have separate release paths. These instructions and private-review results are not evidence that the public launch checks have passed.
 
+## Historical scan imports
+
+Use `qr_studio_historical_scan_days` for verified pre-cutover provider reports. Record one row per code, provider, stable source reference and reported calendar date. Upsert on that composite key to avoid counting the same report twice. Retain the date as reported, and keep independent country, city and operating-system counts in `{name, scans}` arrays. Unknown dimension coverage stays unreported. Use the existing country codes where known, preserve source city names, and keep the optional unique count null when the provider does not publish a daily value. Before a service-role import, reconcile the daily counts against the source total, ensure each dimension sums to at most the daily count, check unique labels and positive integer counts, and verify the periods do not overlap native tracking. After import, reconcile code all-time counts and filtered Results totals, source dates and dimension coverage. Never create synthetic visit rows from aggregate data. Avoid including actual reports or source identifiers in this repository.
+
 ## Failure and rollback
 
 To return to single-owner access, disable new signups, remove only the configured owner’s row from `qr_studio_private.team_library` as an administrator, and verify RLS denies other members access to the library. Closing signup alone leaves existing accounts active. Remove `QR_TEAM_OWNER_ID`, set `QR_ADMIN_EMAILS` to the original owner’s exact address and redeploy Studio. Verify owner access, teammate denial and a printed link. Preserve the owner account, all codes and their history.

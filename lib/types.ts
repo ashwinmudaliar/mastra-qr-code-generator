@@ -29,6 +29,7 @@ export type QRCodeRecord = QRCodeInput & {
   createdAt: string;
   updatedAt: string;
   scans: number;
+  historicalScans?: number;
 };
 export type DeviceType = "Mobile" | "Tablet" | "Desktop" | "Other";
 export type ScanRecord = {
@@ -41,19 +42,44 @@ export type ScanRecord = {
   device: DeviceType;
   booksAttributionEligible?: boolean;
 };
+export type ScanCount = { name: string; scans: number };
+export type HistoricalScanDay = {
+  codeId: string;
+  source: "qr_code_generator_pro";
+  sourceRef: string;
+  sourceDate: string;
+  scans: number;
+  uniqueScanCount: number | null;
+  countryCounts: ScanCount[];
+  cityCounts: ScanCount[];
+  operatingSystemCounts: ScanCount[];
+};
+export type HistoricalScanSource = {
+  source: HistoricalScanDay["source"];
+  name: string;
+  scans: number;
+  countryScans: number;
+  cityScans: number;
+  operatingSystemScans: number;
+  firstSourceDate: string;
+  lastSourceDate: string;
+};
 export type Analytics = {
   totalScans: number;
+  historicalScans: number;
+  historicalSources: HistoricalScanSource[];
   eligibleScans: number;
   activeCodes: number;
   countries: number;
   periodDays: number;
-  byDay: { date: string; scans: number }[];
+  byDay: { date: string; scans: number; historicalScans: number }[];
   byCountry: { name: string; scans: number }[];
-  byEvent: { name: string; scans: number; eligibleScans: number }[];
-  byBook: { name: string; scans: number; eligibleScans: number }[];
+  byEvent: { name: string; scans: number; eligibleScans: number; historicalScans: number }[];
+  byBook: { name: string; scans: number; eligibleScans: number; historicalScans: number }[];
   byCity: { name: string; scans: number }[];
   byDevice: { name: string; scans: number }[];
-  byCode: { id: string; name: string; scans: number; eligibleScans: number }[];
+  byOperatingSystem: ScanCount[];
+  byCode: { id: string; name: string; scans: number; eligibleScans: number; historicalScans: number }[];
   recent: (ScanRecord & { codeName: string })[];
 };
 export type SessionInfo = {

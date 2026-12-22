@@ -7,7 +7,7 @@ import { POST as passwordSignup } from "../app/api/auth/signup/route";
 import { POST as googleStart } from "../app/api/auth/google/route";
 import { POST as logout } from "../app/api/auth/logout/route";
 import { authenticatedContext, getContext } from "../lib/server/context";
-import { archiveCode, createCode, getScans, listCodes, restoreCode, updateCode } from "../lib/server/repository";
+import { archiveCode, createCode, getHistoricalScanDays, getScans, listCodes, restoreCode, updateCode } from "../lib/server/repository";
 import { codeInputSchema } from "../lib/server/validation";
 
 const env = { QR_GOOGLE_LOGIN: "1", QR_ADMIN_EMAILS: "ashwin@mastra.ai", QR_STUDIO_ORIGIN: "https://studio.example.com" };
@@ -69,6 +69,7 @@ test("team callback accepts a new verified member and signs outsiders out", asyn
 
 test("a teammate keeps their identity while every management request targets the shared library", async () => {
   const scopes: string[] = [];
+  const historyRequests: URLSearchParams[] = [];
   let row: Record<string, unknown> = {};
   const db = createClient("https://example.invalid", "fake", {
     auth: { persistSession: false, autoRefreshToken: false },
@@ -80,9 +81,17 @@ test("a teammate keeps their identity while every management request targets the
         return Response.json(row);
       }
       const scans = pathname.endsWith("qr_studio_scans");
-      const filter = searchParams.get(scans ? "qr_studio_codes.owner_id" : "owner_id");
+      const history = pathname.endsWith("qr_studio_historical_scan_days");
+      const filter = searchParams.get(scans || history ? "qr_studio_codes.owner_id" : "owner_id");
       scopes.push(filter?.replace(/^eq[.]/, "") ?? "missing");
-      return Response.json(scans ? [] : [row]);
+      if (history) {
+        historyRequests.push(searchParams);
+        return Response.json([{code_id: row.id, source: "qr_code_generator_pro", source_ref: "fictional",
+          source_date: "2027-02-01", scan_count: 4, unique_scan_count: 3,
+          country_counts: [{name: "GB", scans: 4}], city_counts: [{name: "Example City", scans: 3}],
+          operating_system_counts: [{name: "Example OS", scans: 2}]}]);
+      }
+      return Response.json(scans ? [] : [{...row, scans: [{count: 2}]}]);
     } },
   });
   const ctx = authenticatedContext(db, member("editor@mastra.ai"), team);
@@ -91,11 +100,22 @@ test("a teammate keeps their identity while every management request targets the
   const code = await createCode(ctx, codeInputSchema.parse({ name: "Test", destination: "https://example.org" }));
   const codes = await listCodes(ctx);
   assert.equal(codes[0].id, code.id);
-  await updateCode(ctx, code.id, { name: "Edited" });
+  assert.equal(codes[0].scans, 6);
+  assert.equal(codes[0].historicalScans, 4);
+  const updated = await updateCode(ctx, code.id, { name: "Edited" });
   await getScans(ctx, codes, 30);
-  await archiveCode(ctx, code.id);
-  await restoreCode(ctx, code.id);
-  assert.deepEqual(scopes, Array(6).fill(teamOwnerId));
+  const history = await getHistoricalScanDays(ctx, codes, 2, new Date("2027-02-02T12:00:00Z"));
+  const archived = await archiveCode(ctx, code.id);
+  const restored = await restoreCode(ctx, code.id);
+  for (const result of [updated, archived, restored]) {
+    assert.equal(result.scans, 6);
+    assert.equal(result.historicalScans, 4);
+  }
+  assert.equal(history[0].scans, 4);
+  assert.deepEqual(scopes, Array(11).fill(teamOwnerId));
+  assert.equal(historyRequests.length, 5);
+  assert.equal(historyRequests[2].get("code_id"), `eq.${code.id}`);
+  assert.deepEqual(historyRequests[2].getAll("source_date"), ["gte.2027-02-01", "lte.2027-02-02"]);
 });
 
 test("OAuth start requires the fixed request origin and browser Origin, without trusting forwarded headers", () => {
